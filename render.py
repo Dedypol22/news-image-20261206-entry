@@ -1,675 +1,699 @@
 #!/usr/bin/env python3
-"""Render the news-image-20261206 entry: Sunday 6 December 2026 in one image.
-
-Build-time only (needs Pillow + DejaVu fonts). The shipped program is
-main.py, which is stdlib-only. All artwork is original editorial
-vector-style drawing made with Pillow primitives -- no photography,
-no copied art. Two runs of this script produce the same PNG bytes
-(fixed seed everywhere).
-"""
-import math
+"""Deterministic 1024x1024 news broadsheet renderer (news-image-20261206 v3)."""
 import os
 import random
-
 from PIL import Image, ImageDraw, ImageFont
 
 W = H = 1024
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "entry.png")
-
-SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-MONO_B = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
-MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
-
-INK = (24, 24, 28)
 PAPER = (250, 247, 238)
+INK = (24, 24, 28)
 RED = (176, 32, 40)
 NAVY = (22, 42, 78)
 GOLD = (196, 138, 28)
 TEAL = (18, 110, 110)
 GREY = (96, 96, 104)
 LIGHT = (238, 233, 220)
+WHITE = (255, 255, 255)
+CARD_OUTLINE = (180, 174, 158)
+FOOT_FG = (240, 238, 230)
+
+FONT_DIR = "/usr/share/fonts/truetype/dejavu/"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT_PATH = os.path.join(BASE_DIR, "entry.png")
+
+_FONT_CACHE = {}
 
 
-def F(path, size):
-    return ImageFont.truetype(path, size)
+def font(name, size):
+    key = (name, int(size))
+    if key not in _FONT_CACHE:
+        _FONT_CACHE[key] = ImageFont.truetype(FONT_DIR + name, int(size))
+    return _FONT_CACHE[key]
 
 
-def wrap(draw, text, font, width):
+SERIF_B = "DejaVuSerif-Bold.ttf"
+SERIF = "DejaVuSerif.ttf"
+SANS_B = "DejaVuSans-Bold.ttf"
+SANS = "DejaVuSans.ttf"
+MONO_B = "DejaVuSansMono-Bold.ttf"
+MONO = "DejaVuSansMono.ttf"
+
+
+def wrap_text(text, fnt, maxw):
     words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        t = (cur + " " + w).strip()
-        if draw.textlength(t, font=font) <= width:
-            cur = t
+    lines = []
+    cur = ""
+    for wd in words:
+        trial = wd if not cur else cur + " " + wd
+        if fnt.getlength(trial) <= maxw:
+            cur = trial
         else:
             if cur:
                 lines.append(cur)
-            cur = w
+            cur = wd
     if cur:
         lines.append(cur)
     return lines
 
 
-def vgrad(img, box, top, bottom):
-    x0, y0, x1, y1 = box
-    d = ImageDraw.Draw(img)
-    steps = max(1, y1 - y0)
-    for i in range(steps):
-        t = i / steps
-        c = tuple(int(top[k] + (bottom[k] - top[k]) * t) for k in range(3))
-        d.line([(x0, y0 + i), (x1, y0 + i)], fill=c)
+def wrap_limit(text, fnt, maxw, maxlines):
+    lines = wrap_text(text, fnt, maxw)
+    if len(lines) > maxlines:
+        lines = lines[:maxlines]
+        last = lines[-1]
+        while len(last) > 1 and fnt.getlength(last + "\u2026") > maxw:
+            last = last[:-1]
+        lines[-1] = last.rstrip() + "\u2026"
+    return lines
 
 
-def speckle(img, box, n, seed, colors, rmax=2):
-    rng = random.Random(seed)
-    d = ImageDraw.Draw(img)
-    x0, y0, x1, y1 = box
+def fit_lines(text, maxw, maxlines, sizes):
+    best = None
+    for sz in sizes:
+        fnt = font(SANS, sz)
+        lines = wrap_text(text, fnt, maxw)
+        if len(lines) <= maxlines:
+            return fnt, lines
+        best = (fnt, lines)
+    fnt = best[0]
+    return fnt, wrap_limit(text, fnt, maxw, maxlines)
+
+
+def draw_lines(d, x, y, lines, fnt, fill, lh):
+    for i, line in enumerate(lines):
+        d.text((x, y + i * lh), line, font=fnt, fill=fill, anchor="la")
+
+
+def vgrad(d, x0, y0, x1, y1, c0, c1):
+    n = max(1, y1 - y0)
+    for i in range(n):
+        t = i / max(1, n - 1)
+        c = tuple(int(c0[k] + (c1[k] - c0[k]) * t) for k in range(3))
+        d.line([x0, y0 + i, x1, y0 + i], fill=c)
+
+
+def add_grain(img, seed, amp=17, step=2):
+    rnd = random.Random(seed)
+    px = img.load()
+    w, h = img.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]
+            r = min(255, max(0, r + rnd.randint(-amp, amp)))
+            g = min(255, max(0, g + rnd.randint(-amp, amp)))
+            b = min(255, max(0, b + rnd.randint(-amp, amp)))
+            px[x, y] = ((r // step) * step, (g // step) * step, (b // step) * step)
+    return img
+
+
+def new_scene(w, h, base):
+    img = Image.new("RGB", (w, h), base)
+    return img, ImageDraw.Draw(img)
+
+
+def speckle(d, n=2600, seed=7):
+    rnd = random.Random(seed)
     for _ in range(n):
-        x = rng.randint(x0, x1)
-        y = rng.randint(y0, y1)
-        r = rng.randint(1, rmax)
-        d.ellipse([x, y, x + r, y + r], fill=rng.choice(colors))
+        x = rnd.randint(0, W - 1)
+        y = rnd.randint(0, H - 1)
+        if rnd.random() < 0.55:
+            c = (rnd.randint(228, 238), rnd.randint(225, 235), rnd.randint(214, 226))
+        else:
+            c = (rnd.randint(250, 253), rnd.randint(247, 250), rnd.randint(238, 243))
+        d.point((x, y), fill=c)
 
 
-def waves(img, box, seed, color, rows=7, amp=3):
-    rng = random.Random(seed)
-    d = ImageDraw.Draw(img)
-    x0, y0, x1, y1 = box
-    for r in range(rows):
-        yb = y0 + (y1 - y0) * (r + 0.5) / rows
-        pts = []
-        for x in range(x0, x1 + 1, 8):
-            pts.append((x, yb + amp * math.sin(x / 23.0 + r * 1.7 + rng.random())))
-        d.line(pts, fill=color, width=2)
-
-
-def sun(img, cx, cy, r, color=(250, 196, 64)):
-    d = ImageDraw.Draw(img)
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=color)
-    for a in range(0, 360, 30):
-        x1 = cx + int((r + 4) * math.cos(math.radians(a)))
-        y1 = cy + int((r + 4) * math.sin(math.radians(a)))
-        x2 = cx + int((r + 11) * math.cos(math.radians(a)))
-        y2 = cy + int((r + 11) * math.sin(math.radians(a)))
-        d.line([(x1, y1), (x2, y2)], fill=color, width=3)
-
-
-def flame(img, cx, cy, s, seed):
-    rng = random.Random(seed)
-    d = ImageDraw.Draw(img)
-    for (dx, dy, r, c) in [
-        (0, 0, s, (232, 84, 24)),
-        (-s // 3, s // 4, s * 2 // 3, (244, 130, 32)),
-        (s // 3, s // 5, s * 3 // 5, (250, 178, 48)),
-        (0, s // 3, s // 3, (252, 220, 110)),
-    ]:
-        d.ellipse([cx + dx - r, cy + dy - r, cx + dx + r, cy + dy + r], fill=c)
-    for _ in range(14):
-        x = cx + rng.randint(-s, s)
-        y = cy - rng.randint(s, s * 3)
-        d.ellipse([x, y, x + 3, y + 3], fill=(120, 110, 105))
-
-
-def tanker(img, x, y, w, hull=(52, 60, 72), deck=(150, 60, 44)):
-    d = ImageDraw.Draw(img)
-    h = max(10, w // 6)
-    d.polygon([(x, y), (x + w, y), (x + w - w // 8, y + h), (x + w // 10, y + h)], fill=hull)
-    d.rectangle([x + w // 6, y - h // 2, x + w * 5 // 6, y], fill=deck)
+def scene_1(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.58), (250, 160, 80), (250, 205, 130))
+    r = int(h * 0.13)
+    d.ellipse([int(w * 0.46) - r, int(h * 0.30) - r, int(w * 0.46) + r, int(h * 0.30) + r], fill=(255, 215, 110))
+    d.rectangle([0, int(h * 0.58), w, h], fill=(45, 90, 135))
     for i in range(4):
-        tx = x + w // 5 + i * w // 6
-        d.rectangle([tx, y - h, tx + w // 14, y - h // 2], fill=(210, 200, 180))
-    d.rectangle([x + w * 3 // 4, y - h * 3 // 2, x + w * 7 // 8, y - h // 2], fill=(235, 230, 218))
+        y = int(h * (0.64 + 0.08 * i))
+        d.line([0, y, w, y], fill=(70, 120, 165), width=1)
+    d.polygon([(0, int(h * 0.72)), (0, 0), (int(w * 0.18), 0), (int(w * 0.10), int(h * 0.66))], fill=(205, 165, 95))
+    d.polygon([(w, int(h * 0.70)), (w, 0), (int(w * 0.84), 0), (int(w * 0.91), int(h * 0.64))], fill=(190, 150, 85))
+    for fx, fy, s in [(0.24, 0.66, 1.0), (0.5, 0.72, 1.15), (0.74, 0.67, 0.95)]:
+        bx = int(w * fx); by = int(h * fy); bw = int(w * 0.16 * s); bh = int(h * 0.10)
+        d.polygon([(bx - bw // 2, by), (bx + bw // 2, by), (bx + bw // 3, by + bh), (bx - bw // 3, by + bh)], fill=(55, 55, 65))
+        d.rectangle([bx - int(bw * 0.12), by - int(h * 0.06), bx + int(bw * 0.12), by], fill=(75, 75, 85))
+        d.polygon([(bx - int(bw * 0.1), by - int(h * 0.05)), (bx, by - int(h * 0.20)), (bx + int(bw * 0.1), by - int(h * 0.05))], fill=(255, 170, 40))
+        d.polygon([(bx - int(bw * 0.05), by - int(h * 0.05)), (bx, by - int(h * 0.13)), (bx + int(bw * 0.05), by - int(h * 0.05))], fill=(255, 235, 120))
+        for k in range(3):
+            d.ellipse([bx - int(bw * 0.15) + k * int(bw * 0.08), by - int(h * 0.24) - k * int(h * 0.03),
+                       bx + int(bw * 0.05) + k * int(bw * 0.08), by - int(h * 0.17) - k * int(h * 0.03)], fill=(90, 85, 85))
 
 
-def scene_hormuz(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (252, 214, 150), (240, 140, 90))
-    sun(img, x1 - 46, y0 + 34, 17)
-    sea_y = y0 + (y1 - y0) * 3 // 5
-    vgrad(img, (x0, sea_y, x1, y1), (38, 92, 128), (20, 52, 84))
-    waves(img, (x0, sea_y + 4, x1, y1), 11, (120, 190, 215), rows=6)
-    d = ImageDraw.Draw(img)
-    d.polygon([(x0, sea_y), (x0 + 70, sea_y - 26), (x0 + 130, sea_y)], fill=(150, 104, 70))
-    d.polygon([(x1 - 120, sea_y), (x1 - 50, sea_y - 22), (x1, sea_y)], fill=(150, 104, 70))
-    tanker(img, x0 + 16, sea_y + 16, 120)
-    flame(img, x0 + 66, sea_y + 2, 16, 21)
-    flame(img, x0 + 108, sea_y + 6, 12, 22)
-    tanker(img, x0 + 150, sea_y + 30, 100)
-    flame(img, x0 + 196, sea_y + 16, 13, 23)
-    tanker(img, x1 - 128, sea_y + 20, 104)
-    flame(img, x1 - 84, sea_y + 6, 15, 24)
-    flame(img, x1 - 44, sea_y + 10, 10, 25)
-    speckle(img, box, 260, 31, [(255, 240, 200), (240, 160, 90), (90, 60, 50)], 2)
-
-
-def scene_f16(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (168, 206, 238), (226, 238, 248))
-    sea_y = y0 + (y1 - y0) * 2 // 3
-    vgrad(img, (x0, sea_y, x1, y1), (52, 120, 160), (28, 74, 110))
-    waves(img, (x0, sea_y + 3, x1, y1), 12, (170, 220, 240), rows=5)
-    d = ImageDraw.Draw(img)
-    cx, cy = x0 + 84, y0 + 44
-    d.polygon([(cx - 52, cy + 10), (cx + 30, cy - 6), (cx + 58, cy + 2), (cx + 20, cy + 12), (cx - 34, cy + 16)], fill=(70, 82, 100))
-    d.polygon([(cx - 8, cy - 4), (cx + 12, cy - 20), (cx + 26, cy - 4)], fill=(70, 82, 100))
-    d.polygon([(cx - 44, cy + 8), (cx - 62, cy - 8), (cx - 30, cy + 2)], fill=(90, 104, 124))
-    d.ellipse([cx + 14, cy - 8, cx + 34, cy + 2], fill=(150, 200, 230))
-    d.line([(cx + 30, cy + 12), (cx + 66, cy + 44)], fill=(60, 60, 60), width=2)
-    d.ellipse([cx + 58, cy + 36, cx + 76, cy + 52], fill=(240, 140, 40))
-    bx, by = x1 - 120, sea_y + 18
-    d.polygon([(bx, by), (bx + 84, by), (bx + 72, by + 14), (bx + 10, by + 14)], fill=(40, 46, 58))
-    d.rectangle([bx + 30, by - 14, bx + 56, by], fill=(220, 216, 204))
-    d.line([(bx + 43, by - 14), (bx + 43, by - 30)], fill=(40, 46, 58), width=3)
-    d.ellipse([bx + 38, by - 36, bx + 48, by - 26], fill=RED)
-    d.arc([bx + 8, by - 44, bx + 78, by - 8], 200, 340, fill=(60, 140, 190), width=2)
-    speckle(img, box, 200, 32, [(255, 255, 255), (200, 226, 244)], 2)
-
-
-def scene_gaza(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (150, 168, 186), (196, 204, 208))
-    d = ImageDraw.Draw(img)
-    rng = random.Random(41)
-    for _ in range(90):
-        x = rng.randint(x0, x1)
-        y = rng.randint(y0, y1 - 30)
-        d.line([(x, y), (x - 3, y + 9)], fill=(90, 120, 150), width=1)
-    water_y = y0 + (y1 - y0) * 3 // 5
-    vgrad(img, (x0, water_y, x1, y1), (96, 124, 140), (66, 92, 110))
-    waves(img, (x0, water_y + 3, x1, y1), 13, (190, 210, 218), rows=5, amp=2)
-    for i, tx in enumerate([x0 + 14, x0 + 86, x0 + 158, x1 - 92]):
-        ty = water_y - 26 + (i % 2) * 6
-        d.polygon([(tx, ty + 26), (tx + 30, ty), (tx + 60, ty + 26)], fill=(238, 234, 222))
-        d.polygon([(tx + 24, ty + 26), (tx + 30, ty + 10), (tx + 36, ty + 26)], fill=(90, 84, 74))
-    d.polygon([(x1 - 44, water_y + 16), (x1 - 18, water_y + 4), (x1 - 6, water_y + 18)], fill=(200, 60, 50))
-    speckle(img, box, 180, 33, [(220, 230, 234), (120, 140, 150)], 2)
-
-
-def scene_mine(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (238, 204, 150), (222, 168, 110))
-    d = ImageDraw.Draw(img)
-    d.polygon([(x0, y1 - 30), (x0 + 90, y0 + 30), (x0 + 180, y1 - 30)], fill=(168, 116, 72))
-    d.polygon([(x1 - 170, y1 - 30), (x1 - 80, y0 + 44), (x1, y1 - 30)], fill=(150, 100, 62))
-    d.rectangle([x0, y1 - 30, x1, y1], fill=(196, 150, 96))
-    tx, ty = x0 + 120, y0 + 66
-    d.line([(tx, ty), (tx - 34, y1 - 30)], fill=(70, 60, 50), width=4)
-    d.line([(tx, ty), (tx + 34, y1 - 30)], fill=(70, 60, 50), width=4)
-    d.line([(tx, ty), (tx, y1 - 52)], fill=(70, 60, 50), width=3)
-    d.ellipse([tx - 8, ty - 8, tx + 8, ty + 8], fill=(70, 60, 50))
-    d.polygon([(tx - 12, y1 - 52), (tx + 12, y1 - 52), (tx + 8, y1 - 34), (tx - 8, y1 - 34)], fill=(110, 90, 60))
-    for hx in [x0 + 26, x1 - 76]:
-        d.rectangle([hx, y1 - 52, hx + 46, y1 - 30], fill=(232, 226, 210))
-        d.polygon([(hx - 4, y1 - 52), (hx + 23, y1 - 64), (hx + 50, y1 - 52)], fill=(140, 70, 50))
-    flame(img, x1 - 52, y1 - 58, 10, 26)
-    speckle(img, box, 240, 34, [(250, 226, 170), (180, 130, 80), (120, 90, 60)], 2)
-
-
-def scene_tunnel(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (52, 58, 74), (30, 34, 46))
-    d = ImageDraw.Draw(img)
-    d.rectangle([x0 + 10, y0 + 12, x1 - 10, y1 - 8], fill=(70, 76, 92))
-    d.rectangle([x0 + 26, y0 + 26, x1 - 26, y1 - 8], fill=(34, 38, 50))
-    d.polygon([(x0 + 26, y1 - 8), (x0 + 96, y0 + 52), (x1 - 96, y0 + 52), (x1 - 26, y1 - 8)], fill=(52, 56, 68))
-    for i in range(5):
-        lx = x0 + 60 + i * 52
-        d.ellipse([lx, y0 + 32, lx + 10, y0 + 40], fill=(250, 226, 150))
-    tx, ty = x0 + 70, y1 - 62
-    d.rectangle([tx, ty, tx + 96, ty + 34], fill=(196, 70, 50))
-    d.rectangle([tx + 96, ty + 8, tx + 122, ty + 34], fill=(220, 216, 204))
-    d.ellipse([tx + 12, ty + 30, tx + 28, ty + 46], fill=(20, 20, 24))
-    d.ellipse([tx + 74, ty + 30, tx + 90, ty + 46], fill=(20, 20, 24))
-    flame(img, tx + 44, ty - 8, 18, 27)
-    flame(img, tx + 80, ty - 4, 13, 28)
-    bx, by = x1 - 110, y1 - 58
-    d.rectangle([bx, by, bx + 84, by + 32], fill=(238, 234, 222))
-    for i in range(4):
-        d.rectangle([bx + 8 + i * 19, by + 6, bx + 22 + i * 19, by + 18], fill=(120, 170, 205))
-    d.ellipse([bx + 10, by + 28, bx + 26, by + 44], fill=(20, 20, 24))
-    d.ellipse([bx + 58, by + 28, bx + 74, by + 44], fill=(20, 20, 24))
-    speckle(img, box, 220, 35, [(150, 150, 160), (90, 90, 100), (240, 160, 80)], 2)
-
-
-def scene_squad(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (214, 220, 226), (238, 234, 222))
-    d = ImageDraw.Draw(img)
-    d.rectangle([x0, y1 - 26, x1, y1], fill=(150, 146, 132))
-    d.rectangle([x0 + 16, y0 + 18, x0 + 22, y1 - 26], fill=(70, 64, 54))
-    d.rectangle([x0 + 16, y0 + 18, x0 + 74, y0 + 34], fill=(150, 40, 46))
+def scene_2(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.7), (120, 170, 215), (185, 215, 235))
+    for cx, cy, rr in [(0.2, 0.2, 0.10), (0.5, 0.15, 0.08), (0.8, 0.22, 0.11)]:
+        rr2 = int(h * rr); x = int(w * cx); y = int(h * cy)
+        d.ellipse([x - rr2, y - rr2 // 2, x + rr2, y + rr2 // 2], fill=(235, 240, 245))
+    d.rectangle([0, int(h * 0.7), w, h], fill=(35, 95, 150))
     for i in range(3):
-        d.rectangle([x0 + 16, y0 + 18 + i * 6, x0 + 74, y0 + 21 + i * 6], fill=(240, 238, 230))
-    d.rectangle([x0 + 16, y0 + 18, x0 + 40, y0 + 27], fill=NAVY)
-    for i in range(5):
-        sx = x1 - 150 + i * 26
-        sy = y1 - 62
-        d.ellipse([sx, sy, sx + 12, sy + 12], fill=(216, 178, 140))
-        d.rectangle([sx - 2, sy + 12, sx + 14, sy + 36], fill=(88, 102, 74))
-        d.line([(sx + 6, sy + 22), (sx - 18, sy + 14)], fill=(40, 40, 44), width=3)
-    px, py = x0 + 92, y1 - 58
-    d.ellipse([px, py, px + 12, py + 12], fill=(216, 178, 140))
-    d.rectangle([px - 2, py + 12, px + 14, py + 32], fill=(60, 62, 70))
-    d.rectangle([px - 6, py + 30, px + 18, py + 36], fill=(110, 90, 60))
-    speckle(img, box, 160, 36, [(255, 255, 255), (200, 196, 182)], 2)
+        y = int(h * (0.75 + 0.07 * i)); d.line([0, y, w, y], fill=(70, 130, 180))
+    jx, jy = int(w * 0.38), int(h * 0.30)
+    d.polygon([(jx, jy), (jx + int(w * 0.24), jy - int(h * 0.05)), (jx + int(w * 0.30), jy), (jx + int(w * 0.10), jy + int(h * 0.06))], fill=(150, 155, 160))
+    d.polygon([(jx + int(w * 0.12), jy), (jx + int(w * 0.06), jy + int(h * 0.16)), (jx + int(w * 0.16), jy + int(h * 0.02))], fill=(130, 135, 140))
+    d.polygon([(jx + int(w * 0.22), jy - int(h * 0.04)), (jx + int(w * 0.20), jy - int(h * 0.15)), (jx + int(w * 0.26), jy - int(h * 0.05))], fill=(130, 135, 140))
+    d.ellipse([jx - int(w * 0.02), jy - int(h * 0.02), jx + int(w * 0.02), jy + int(h * 0.02)], fill=(90, 95, 105))
+    px, py = int(w * 0.72), int(h * 0.22); pr = int(h * 0.11)
+    d.pieslice([px - pr, py - pr, px + pr, py + pr], 180, 360, fill=(235, 120, 40))
+    d.arc([px - pr, py - pr, px + pr, py + pr], 180, 360, fill=(180, 80, 20), width=1)
+    d.line([px - pr + 2, py, px - int(w * 0.02), py + int(h * 0.12)], fill=(120, 90, 60))
+    d.line([px + pr - 2, py, px + int(w * 0.02), py + int(h * 0.12)], fill=(120, 90, 60))
+    d.ellipse([px - int(w * 0.02), py + int(h * 0.12), px + int(w * 0.02), py + int(h * 0.17)], fill=(60, 50, 45))
+    bx, by = int(w * 0.74), int(h * 0.80)
+    d.polygon([(bx - int(w * 0.09), by), (bx + int(w * 0.09), by), (bx + int(w * 0.06), by + int(h * 0.08)), (bx - int(w * 0.06), by + int(h * 0.08))], fill=(60, 60, 70))
+    d.rectangle([bx - int(w * 0.03), by - int(h * 0.05), bx + int(w * 0.03), by], fill=(90, 90, 100))
+    d.arc([bx - int(w * 0.10), by - int(h * 0.14), bx + int(w * 0.10), by + int(h * 0.02)], 200, 340, fill=(210, 40, 40), width=2)
+    d.line([bx, by - int(h * 0.02), bx + int(w * 0.08), by - int(h * 0.12)], fill=(210, 40, 40))
 
 
-def scene_gambia(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (252, 230, 178), (244, 200, 130))
-    d = ImageDraw.Draw(img)
-    d.rectangle([x0, y1 - 30, x1, y1], fill=(196, 150, 96))
-    for i, (dx, c) in enumerate([(30, (34, 110, 62)), (110, (196, 52, 52)), (190, (52, 84, 160))]):
-        dx += x0
-        dy = y1 - 74
-        d.polygon([(dx, dy), (dx + 62, dy), (dx + 54, dy + 44), (dx + 8, dy + 44)], fill=c)
-        d.ellipse([dx + 12, dy - 10, dx + 50, dy + 6], fill=(40, 40, 44))
+def scene_3(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.62), (150, 150, 155), (110, 112, 118))
+    for i in range(18):
+        x = int((i * 37) % w); y = int((i * 13) % int(h * 0.6))
+        d.line([x, y, x - int(w * 0.01), y + int(h * 0.08)], fill=(180, 185, 190))
+    d.rectangle([0, int(h * 0.58), w, h], fill=(95, 120, 140))
+    for i in range(3):
+        y = int(h * (0.66 + 0.10 * i)); d.line([0, y, w, y], fill=(130, 155, 170))
+    for fx in [0.16, 0.38, 0.60, 0.82]:
+        bx = int(w * fx); by = int(h * 0.52); bw = int(w * 0.16); th = int(h * 0.20)
+        d.polygon([(bx - bw // 2, by + th), (bx, by), (bx + bw // 2, by + th)], fill=(235, 235, 230))
+        d.polygon([(bx - bw // 4, by + th), (bx, by + int(th * 0.35)), (bx + bw // 4, by + th)], fill=(60, 60, 65))
+        d.rectangle([bx - bw // 2, by + th - int(h * 0.02), bx + bw // 2, by + th], fill=(170, 175, 180))
+    d.rectangle([0, int(h * 0.68), w, h], fill=(80, 105, 130))
+    for i in range(3):
+        y = int(h * (0.74 + 0.08 * i)); d.line([0, y, w, y], fill=(110, 135, 155))
+    cx, cy = int(w * 0.5), int(h * 0.80); r = int(h * 0.07)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(210, 50, 45), width=3)
+    d.ellipse([cx - r // 2, cy - r // 2, cx + r // 2, cy + r // 2], fill=(80, 105, 130))
+    d.line([int(w * 0.1), int(h * 0.86), int(w * 0.22), int(h * 0.83)], fill=(120, 90, 70), width=2)
+
+
+def scene_4(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.5), (205, 195, 175), (225, 215, 195))
+    d.rectangle([0, int(h * 0.75), w, h], fill=(150, 115, 70))
+    d.polygon([(0, int(h * 0.75)), (0, int(h * 0.5)), (int(w * 0.4), int(h * 0.42)), (int(w * 0.7), int(h * 0.7))], fill=(150, 110, 65))
+    d.polygon([(w, int(h * 0.75)), (w, int(h * 0.45)), (int(w * 0.65), int(h * 0.5)), (int(w * 0.85), int(h * 0.72))], fill=(130, 95, 55))
+    bx, by = int(w * 0.28), int(h * 0.78); top = int(h * 0.30)
+    d.line([bx - int(w * 0.10), by, bx, top], fill=(55, 45, 35), width=3)
+    d.line([bx + int(w * 0.10), by, bx, top], fill=(55, 45, 35), width=3)
+    d.line([bx - int(w * 0.07), int(h * 0.50), bx + int(w * 0.07), int(h * 0.50)], fill=(55, 45, 35), width=2)
+    d.ellipse([bx - int(w * 0.05), top - int(h * 0.05), bx + int(w * 0.05), top + int(h * 0.05)], outline=(55, 45, 35), width=3)
+    d.rectangle([bx - int(w * 0.04), int(h * 0.55), bx + int(w * 0.04), int(h * 0.70)], outline=(60, 60, 65), width=2)
+    d.line([bx, int(h * 0.50), bx, int(h * 0.55)], fill=(60, 60, 65), width=2)
+    for fx in [0.62, 0.78]:
+        hx = int(w * fx); hy = int(h * 0.70)
+        d.rectangle([hx - int(w * 0.05), hy - int(h * 0.12), hx + int(w * 0.05), hy], fill=(200, 190, 170))
+        d.polygon([(hx - int(w * 0.07), hy - int(h * 0.12)), (hx, hy - int(h * 0.22)), (hx + int(w * 0.07), hy - int(h * 0.12))], fill=(140, 70, 50))
+    fx = int(w * 0.5); fy = int(h * 0.80)
+    d.polygon([(fx - int(w * 0.03), fy), (fx, fy - int(h * 0.14)), (fx + int(w * 0.03), fy)], fill=(230, 110, 40))
+    d.polygon([(fx - int(w * 0.015), fy), (fx, fy - int(h * 0.08)), (fx + int(w * 0.015), fy)], fill=(255, 210, 90))
+
+
+def scene_5(d, w, h):
+    d.rectangle([0, 0, w, h], fill=(30, 30, 33))
+    d.pieslice([int(w * 0.05), int(h * 0.08), int(w * 0.95), int(h * 0.95)], 180, 360, fill=(55, 55, 60))
+    d.rectangle([int(w * 0.05), int(h * 0.5), int(w * 0.95), h], fill=(50, 50, 55))
+    d.pieslice([int(w * 0.12), int(h * 0.18), int(w * 0.88), int(h * 0.95)], 180, 360, fill=(35, 35, 40))
+    d.rectangle([int(w * 0.12), int(h * 0.55), int(w * 0.88), h], fill=(35, 35, 40))
+    d.polygon([(int(w * 0.2), h), (int(w * 0.45), int(h * 0.6)), (int(w * 0.55), int(h * 0.6)), (int(w * 0.8), h)], fill=(45, 45, 48))
+    for i in range(4):
+        lx = int(w * (0.25 + 0.16 * i)); ly = int(h * (0.22 + 0.03 * i))
+        d.ellipse([lx - 3, ly - 3, lx + 3, ly + 3], fill=(255, 230, 150))
+        d.line([lx, ly, lx, ly + int(h * 0.05)], fill=(255, 210, 120))
+    d.rectangle([int(w * 0.58), int(h * 0.5), int(w * 0.82), int(h * 0.72)], fill=(225, 225, 220))
+    for i in range(3):
+        d.rectangle([int(w * (0.61 + 0.06 * i)), int(h * 0.54), int(w * (0.64 + 0.06 * i)), int(h * 0.60)], fill=(120, 150, 170))
+    d.rectangle([int(w * 0.16), int(h * 0.58), int(w * 0.42), int(h * 0.78)], fill=(170, 40, 35))
+    d.rectangle([int(w * 0.16), int(h * 0.66), int(w * 0.24), int(h * 0.80)], fill=(140, 35, 30))
+    d.polygon([(int(w * 0.2), int(h * 0.58)), (int(w * 0.28), int(h * 0.38)), (int(w * 0.36), int(h * 0.58))], fill=(240, 140, 40))
+    d.polygon([(int(w * 0.25), int(h * 0.58)), (int(w * 0.31), int(h * 0.44)), (int(w * 0.36), int(h * 0.58))], fill=(255, 220, 110))
+    for k in range(3):
+        d.ellipse([int(w * (0.2 + 0.03 * k)), int(h * (0.30 - 0.02 * k)), int(w * (0.32 + 0.03 * k)), int(h * (0.40 - 0.02 * k))], fill=(70, 65, 70))
+    for wx in [0.22, 0.36]:
+        cx = int(w * wx); cy = int(h * 0.80); r = int(h * 0.05)
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(20, 20, 22))
+
+
+def scene_6(d, w, h):
+    vgrad(d, 0, 0, w, h, (175, 175, 175), (140, 140, 140))
+    d.rectangle([0, int(h * 0.78), w, h], fill=(110, 105, 95))
+    px, py = int(w * 0.07), int(h * 0.12); fw = int(w * 0.16); fh = int(h * 0.30)
+    d.line([px, py, px, py + fh + int(h * 0.2)], fill=(90, 80, 70), width=2)
+    for i in range(7):
+        col = (190, 40, 45) if i % 2 == 0 else (235, 235, 235)
+        d.rectangle([px, py + i * (fh / 7), px + fw, py + (i + 1) * (fh / 7)], fill=col)
+    d.rectangle([px, py, px + int(fw * 0.45), py + int(fh * 0.45)], fill=(40, 55, 120))
+    for i in range(3):
         for j in range(3):
-            mx = dx + 16 + j * 14
-            d.ellipse([mx, dy - 22 - j * 2, mx + 9, dy - 13 - j * 2], fill=(250, 250, 250))
-    hx, hy = x0 + 66, y0 + 26
-    d.ellipse([hx, hy, hx + 16, hy + 16], fill=(150, 102, 66))
-    d.rectangle([hx - 2, hy + 16, hx + 18, hy + 44], fill=(240, 180, 60))
-    d.line([(hx + 16, hy + 24), (hx + 34, hy + 40)], fill=(150, 102, 66), width=4)
-    d.ellipse([hx + 30, hy + 36, hx + 40, hy + 46], fill=(250, 250, 250))
-    sun(img, x1 - 40, y0 + 30, 14)
-    speckle(img, box, 200, 37, [(255, 244, 200), (210, 160, 100)], 2)
+            d.ellipse([px + 4 + i * 6, py + 4 + j * 6, px + 6 + i * 6, py + 6 + j * 6], fill=(235, 235, 235))
+    cx, cy = int(w * 0.80), int(h * 0.62)
+    d.rectangle([cx - int(w * 0.05), cy - int(h * 0.04), cx + int(w * 0.05), cy + int(h * 0.16)], fill=(80, 60, 45))
+    d.line([cx - int(w * 0.04), cy + int(h * 0.16), cx - int(w * 0.05), cy + int(h * 0.24)], fill=(80, 60, 45), width=2)
+    d.line([cx + int(w * 0.04), cy + int(h * 0.16), cx + int(w * 0.05), cy + int(h * 0.24)], fill=(80, 60, 45), width=2)
+    d.ellipse([cx - int(w * 0.03), cy - int(h * 0.10), cx + int(w * 0.03), cy - int(h * 0.04)], fill=(190, 150, 120))
+    d.rectangle([cx - int(w * 0.04), cy - int(h * 0.05), cx + int(w * 0.04), cy + int(h * 0.12)], fill=(160, 120, 95))
+    d.line([cx - int(w * 0.06), cy - int(h * 0.01), cx + int(w * 0.06), cy + int(h * 0.02)], fill=(60, 50, 40), width=2)
+    for i in range(5):
+        sx = int(w * (0.20 + 0.11 * i)); sy = int(h * 0.58)
+        d.ellipse([sx - int(w * 0.018), sy - int(h * 0.20), sx + int(w * 0.018), sy - int(h * 0.14)], fill=(70, 95, 55))
+        d.rectangle([sx - int(w * 0.022), sy - int(h * 0.15), sx + int(w * 0.022), sy + int(h * 0.05)], fill=(60, 85, 50))
+        d.line([sx - int(w * 0.02), sy + int(h * 0.05), sx - int(w * 0.03), sy + int(h * 0.16)], fill=(45, 60, 40), width=2)
+        d.line([sx + int(w * 0.02), sy + int(h * 0.05), sx + int(w * 0.03), sy + int(h * 0.16)], fill=(45, 60, 40), width=2)
+        d.line([sx + int(w * 0.01), sy - int(h * 0.10), sx + int(w * 0.08), sy - int(h * 0.10)], fill=(30, 30, 30), width=2)
 
 
-def scene_henna(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (246, 226, 196), (238, 206, 164))
-    d = ImageDraw.Draw(img)
-    for (hx, flip) in [(x0 + 44, 1), (x1 - 118, -1)]:
-        hy = y0 + 30
-        d.ellipse([hx, hy, hx + 62, hy + 84], fill=(222, 172, 128))
-        for f in range(4):
-            fx = hx + 6 + f * 15
-            d.rounded_rectangle([fx, hy - 22, fx + 11, hy + 16], 5, fill=(222, 172, 128))
-        d.ellipse([hx + 18, hy + 22, hx + 44, hy + 48], outline=(140, 66, 30), width=3)
-        d.ellipse([hx + 26, hy + 30, hx + 36, hy + 40], fill=(140, 66, 30))
-        for a in range(0, 360, 45):
-            px = hx + 31 + int(20 * math.cos(math.radians(a)))
-            py = hy + 35 + int(20 * math.sin(math.radians(a)))
-            d.ellipse([px - 3, py - 3, px + 3, py + 3], fill=(140, 66, 30))
-        for f in range(4):
-            fx = hx + 9 + f * 15
-            d.ellipse([fx, hy - 18, fx + 5, hy - 13], fill=(140, 66, 30))
-    bw2 = min(90, (x1 - x0) - 24)
-    bx0 = (x0 + x1) // 2 - bw2 // 2
-    d.rectangle([bx0, y1 - 44, bx0 + bw2, y1 - 16], fill=NAVY)
-    d.text(((x0 + x1) // 2, y1 - 30), "UNESCO", font=F(SANS_B, 15), fill=(255, 255, 255), anchor="mm")
-    speckle(img, box, 180, 38, [(255, 240, 210), (220, 170, 110)], 2)
+def scene_7(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.62), (250, 190, 120), (250, 225, 170))
+    r = int(h * 0.09); sx = int(w * 0.82); sy = int(h * 0.20)
+    d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 220, 120))
+    d.rectangle([0, int(h * 0.62), w, h], fill=(120, 150, 80))
+    d.rectangle([0, int(h * 0.62), w, int(h * 0.66)], fill=(100, 130, 65))
+    for fx, col in [(0.18, (40, 140, 70)), (0.42, (190, 45, 45)), (0.66, (40, 70, 160))]:
+        bx = int(w * fx); by = int(h * 0.42); bw = int(w * 0.16); bh = int(h * 0.34)
+        d.rectangle([bx - bw // 2, by, bx + bw // 2, by + bh], fill=col)
+        d.ellipse([bx - bw // 2, by - int(h * 0.03), bx + bw // 2, by + int(h * 0.03)], fill=(230, 230, 220))
+        d.ellipse([bx - bw // 2, by + bh - int(h * 0.02), bx + bw // 2, by + bh + int(h * 0.02)], fill=(30, 30, 30))
+        for k in range(3):
+            mx = bx - int(bw * 0.3) + k * int(bw * 0.3); my = by - int(h * 0.03)
+            d.ellipse([mx - 2, my - 2, mx + 2, my + 2], fill=(255, 255, 255))
+            d.line([mx, my - int(h * 0.12), mx, my - 2], fill=(210, 210, 210))
+    vx, vy = int(w * 0.86), int(h * 0.50)
+    d.ellipse([vx - int(w * 0.025), vy - int(h * 0.14), vx + int(w * 0.025), vy - int(h * 0.08)], fill=(90, 60, 40))
+    d.rectangle([vx - int(w * 0.03), vy - int(h * 0.09), vx + int(w * 0.03), vy + int(h * 0.10)], fill=(60, 90, 140))
+    d.line([vx - int(w * 0.02), vy + int(h * 0.10), vx - int(w * 0.025), vy + int(h * 0.20)], fill=(40, 40, 45), width=2)
+    d.line([vx + int(w * 0.02), vy + int(h * 0.10), vx + int(w * 0.025), vy + int(h * 0.20)], fill=(40, 40, 45), width=2)
+    d.line([vx - int(w * 0.03), vy - int(h * 0.05), vx - int(w * 0.10), vy - int(h * 0.02)], fill=(90, 60, 40), width=2)
+    d.ellipse([vx - int(w * 0.12), vy - int(h * 0.04), vx - int(w * 0.10), vy - int(h * 0.02)], fill=(255, 255, 255))
 
 
-def scene_bali(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (252, 222, 170), (240, 180, 120))
-    d = ImageDraw.Draw(img)
-    sea_y = y0 + (y1 - y0) * 3 // 5
-    vgrad(img, (x0, sea_y, x1, y1), (44, 140, 150), (26, 96, 116))
-    waves(img, (x0, sea_y + 3, x1, y1), 14, (180, 230, 228), rows=4)
-    d.rectangle([x0, sea_y - 8, x1, sea_y + 4], fill=(238, 214, 160))
-    for gx in [x0 + 30, x1 - 66]:
-        gy = sea_y - 58
-        d.polygon([(gx, gy + 50), (gx + 16, gy), (gx + 20, gy + 50)], fill=(96, 66, 48))
-        d.polygon([(gx + 24, gy + 50), (gx + 28, gy), (gx + 44, gy + 50)], fill=(96, 66, 48))
-    for i, hx in enumerate([x0 + 96, x0 + 140, x0 + 184]):
-        hy = sea_y - 34
-        d.ellipse([hx, hy, hx + 12, hy + 12], fill=(150, 102, 66))
-        d.rectangle([hx - 2, hy + 12, hx + 14, hy + 30], fill=[NAVY, RED, TEAL][i])
-    bw3 = min(120, (x1 - x0) - 36)
-    bx3 = (x0 + x1) // 2 - bw3 // 2
-    d.rectangle([bx3, y0 + 24, bx3 + bw3, y0 + 46], fill=(255, 255, 255))
-    d.text(((x0 + x1) // 2, y0 + 35), "$194 BILLION", font=F(SANS_B, 13), fill=NAVY, anchor="mm")
-    sun(img, x0 + 36, y0 + 28, 13)
-    speckle(img, box, 200, 39, [(255, 244, 200), (200, 230, 220)], 2)
+def scene_8(d, w, h):
+    d.rectangle([0, 0, w, h], fill=(242, 222, 196))
+    d.rectangle([int(w * 0.12), int(h * 0.06), int(w * 0.88), int(h * 0.24)], fill=(22, 42, 78))
+    f = font(SANS_B, max(7, int(h * 0.11)))
+    d.text((w // 2, int(h * 0.15)), "UNESCO", font=f, fill=(255, 255, 255), anchor="mm")
+    for hx in (0.32, 0.68):
+        cx = int(w * hx); palm_y = int(h * 0.48)
+        pw = int(w * 0.18); ph = int(h * 0.26)
+        d.rounded_rectangle([cx - pw // 2, palm_y, cx + pw // 2, palm_y + ph], radius=max(3, int(w * 0.03)), fill=(188, 138, 98))
+        for k in range(4):
+            fx = cx - int(pw * 0.42) + k * int(pw * 0.28)
+            d.rounded_rectangle([fx, palm_y - int(h * 0.18), fx + int(pw * 0.16), palm_y + int(h * 0.02)], radius=max(2, int(w * 0.015)), fill=(188, 138, 98))
+        d.rounded_rectangle([cx + int(pw * 0.35), palm_y + int(h * 0.02), cx + int(pw * 0.55), palm_y + int(h * 0.16)], radius=max(2, int(w * 0.02)), fill=(188, 138, 98))
+        for k in range(3):
+            for j in range(2):
+                ex = cx - int(pw * 0.25) + k * int(pw * 0.25)
+                ey = palm_y + int(ph * 0.28) + j * int(ph * 0.34)
+                er = max(3, int(w * 0.03))
+                d.ellipse([ex - er, ey - er, ex + er, ey + er], outline=(120, 65, 30), width=2)
+                d.ellipse([ex - 1, ey - 1, ex + 1, ey + 1], fill=(120, 65, 30))
+        for k in range(5):
+            dx = cx - int(pw * 0.35) + k * int(pw * 0.17)
+            d.ellipse([dx - 1, palm_y + int(ph * 0.12) - 1, dx + 1, palm_y + int(ph * 0.12) + 1], fill=(120, 65, 30))
 
 
-def scene_azores(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (140, 160, 178), (186, 198, 204))
-    d = ImageDraw.Draw(img)
-    rng = random.Random(42)
-    for _ in range(80):
-        x = rng.randint(x0, x1)
-        y = rng.randint(y0, y1 - 40)
-        d.line([(x, y), (x - 4, y + 10)], fill=(84, 116, 148), width=1)
-    wy = y0 + (y1 - y0) // 2
-    vgrad(img, (x0, wy, x1, y1), (84, 116, 138), (56, 86, 108))
-    waves(img, (x0, wy + 3, x1, y1), 15, (200, 222, 230), rows=6, amp=3)
-    for (cx, cy, c) in [(x0 + 30, wy + 16, (196, 52, 52)), (x0 + 130, wy + 30, (52, 84, 160)), (x1 - 104, wy + 12, (240, 180, 60))]:
-        d.rounded_rectangle([cx, cy, cx + 72, cy + 20], 6, fill=c)
-        d.rounded_rectangle([cx + 14, cy - 12, cx + 52, cy + 4], 5, fill=c)
-        d.rectangle([cx + 20, cy - 9, cx + 46, cy + 1], fill=(190, 220, 235))
-        d.ellipse([cx + 10, cy + 16, cx + 24, cy + 30], fill=(24, 24, 28))
-        d.ellipse([cx + 48, cy + 16, cx + 62, cy + 30], fill=(24, 24, 28))
-    d.polygon([(x1 - 60, wy), (x1 - 20, wy - 34), (x1, wy)], fill=(90, 120, 84))
-    speckle(img, box, 180, 40, [(220, 232, 238), (120, 150, 170)], 2)
+def scene_9(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.55), (150, 205, 235), (205, 235, 245))
+    d.rectangle([0, int(h * 0.55), w, h], fill=(25, 150, 150))
+    for i in range(3):
+        y = int(h * (0.62 + 0.10 * i)); d.line([0, y, w, y], fill=(60, 180, 180))
+    for side in (0, 1):
+        gx = int(w * (0.30 if side == 0 else 0.70)); base = int(h * 0.92)
+        gw = int(w * 0.10); gh = int(h * 0.55)
+        d.polygon([(gx - gw, base), (gx - gw, base - gh), (gx - gw // 2, base - gh - int(h * 0.06)), (gx, base - gh), (gx, base), (gx - gw, base)], fill=(70, 65, 60))
+        for k in range(3):
+            d.rectangle([gx - gw - k * 2, base - k * int(h * 0.02), gx + k * 2, base - k * int(h * 0.02) + 2], fill=(50, 45, 42))
+    for i, fx in enumerate([0.46, 0.5, 0.54]):
+        px = int(w * fx); py = int(h * 0.70) + i * int(h * 0.02)
+        d.ellipse([px - 3, py - int(h * 0.14), px + 3, py - int(h * 0.08)], fill=(40, 35, 45))
+        d.rectangle([px - 3, py - int(h * 0.08), px + 3, py + int(h * 0.10)], fill=(45, 40, 55))
+    d.rectangle([int(w * 0.04), int(h * 0.64), int(w * 0.30), int(h * 0.80)], fill=(250, 245, 225), outline=(60, 50, 40), width=2)
+    f = font(SANS_B, max(6, int(h * 0.09)))
+    d.text((int(w * 0.17), int(h * 0.72)), "$194 BILLION", font=f, fill=(22, 42, 78), anchor="mm")
+    d.line([int(w * 0.9), int(h * 0.95), int(w * 0.88), int(h * 0.55)], fill=(90, 70, 45), width=3)
+    tx, ty = int(w * 0.88), int(h * 0.55)
+    for ang in range(0, 360, 60):
+        import math
+        ex = tx + int(w * 0.08 * math.cos(math.radians(ang)))
+        ey = ty + int(h * 0.06 * math.sin(math.radians(ang)))
+        d.line([tx, ty, ex, ey], fill=(70, 120, 60), width=2)
 
 
-def scene_shark(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (170, 212, 240), (230, 240, 246))
-    d = ImageDraw.Draw(img)
-    sea_y = y0 + (y1 - y0) * 2 // 5
-    vgrad(img, (x0, sea_y, x1, y1), (46, 140, 180), (26, 92, 140))
-    waves(img, (x0, sea_y + 3, x1, y1), 16, (190, 232, 246), rows=6)
-    d.polygon([(x0, y1), (x0, y1 - 22), (x0 + 110, y1 - 10), (x0 + 150, y1)], fill=(240, 220, 170))
-    fx, fy = x0 + 150, sea_y + 34
-    d.polygon([(fx, fy), (fx + 26, fy - 30), (fx + 44, fy)], fill=(96, 110, 126))
-    d.polygon([(fx + 44, fy), (fx + 96, fy + 8), (fx + 44, fy + 14)], fill=(110, 124, 140))
-    sx, sy = x0 + 44, y1 - 52
-    d.line([(sx, sy + 26), (sx + 44, sy)], fill=(200, 60, 50), width=3)
-    d.ellipse([sx + 40, sy - 4, sx + 50, sy + 6], fill=(250, 250, 250))
-    sun(img, x1 - 40, y0 + 28, 13)
-    speckle(img, box, 200, 43, [(255, 255, 255), (200, 232, 246)], 2)
+def scene_10(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.5), (120, 125, 135), (170, 175, 180))
+    d.polygon([(0, int(h * 0.55)), (0, int(h * 0.35)), (int(w * 0.35), int(h * 0.28)), (int(w * 0.6), int(h * 0.45)), (w, int(h * 0.5)), (w, int(h * 0.6))], fill=(60, 120, 75))
+    d.polygon([(0, int(h * 0.55)), (int(w * 0.3), int(h * 0.42)), (int(w * 0.6), int(h * 0.55)), (0, int(h * 0.62))], fill=(50, 100, 65))
+    d.rectangle([0, int(h * 0.55), w, h], fill=(85, 115, 150))
+    for i in range(4):
+        y = int(h * (0.62 + 0.09 * i)); d.line([0, y, w, y], fill=(115, 145, 175))
+    for i in range(30):
+        x = int((i * 41) % w); y = int((i * 17) % int(h * 0.55))
+        d.line([x, y, x - int(w * 0.012), y + int(h * 0.07)], fill=(200, 205, 215))
+    for i, (fx, col) in enumerate([(0.2, (200, 60, 50)), (0.48, (220, 180, 50)), (0.76, (60, 110, 200))]):
+        cx = int(w * fx); cy = int(h * (0.72 + 0.04 * (i % 2))); cw = int(w * 0.20); ch = int(h * 0.11)
+        d.rounded_rectangle([cx - cw // 2, cy - ch // 2, cx + cw // 2, cy + ch // 2], radius=max(2, int(h * 0.02)), fill=col)
+        d.rectangle([cx - cw // 4, cy - ch // 2 - int(h * 0.05), cx + cw // 4, cy - ch // 2 + 2], fill=col)
+        d.rectangle([cx - cw // 4 + 2, cy - ch // 2 - int(h * 0.045), cx + cw // 4 - 2, cy - ch // 2 - int(h * 0.01)], fill=(180, 210, 230))
+        for wx in (-cw // 3, cw // 3):
+            d.ellipse([cx + wx - int(h * 0.03), cy + ch // 2 - int(h * 0.03), cx + wx + int(h * 0.03), cy + ch // 2 + int(h * 0.03)], fill=(30, 30, 35))
+        d.arc([cx - cw // 2 - 4, cy + ch // 2 - 2, cx + cw // 2 + 4, cy + ch // 2 + int(h * 0.06)], 0, 180, fill=(200, 215, 230), width=1)
 
 
-def scene_f1(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (28, 34, 66), (64, 52, 96))
-    d = ImageDraw.Draw(img)
+def scene_11(d, w, h):
+    vgrad(d, 0, 0, w, int(h * 0.55), (140, 200, 230), (200, 230, 245))
+    r = int(h * 0.10); sx = int(w * 0.15); sy = int(h * 0.18)
+    d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 225, 130))
+    d.rectangle([0, int(h * 0.55), w, h], fill=(30, 100, 160))
+    for i in range(3):
+        y = int(h * (0.62 + 0.10 * i)); d.line([0, y, w, y], fill=(60, 135, 190))
+    d.polygon([(0, h), (0, int(h * 0.72)), (int(w * 0.35), int(h * 0.80)), (int(w * 0.55), h)], fill=(232, 212, 160))
+    fx, fy = int(w * 0.55), int(h * 0.58)
+    d.polygon([(fx - int(w * 0.07), fy), (fx, fy - int(h * 0.22)), (fx + int(w * 0.06), fy)], fill=(110, 115, 125))
+    d.polygon([(fx - int(w * 0.02), fy), (fx, fy - int(h * 0.15)), (fx + int(w * 0.03), fy)], fill=(140, 145, 155))
+    d.arc([fx - int(w * 0.25), fy - int(h * 0.04), fx + int(w * 0.20), fy + int(h * 0.10)], 0, 180, fill=(200, 225, 240), width=2)
+    px, py = int(w * 0.14), int(h * 0.55)
+    d.line([px, py, px, py - int(h * 0.30)], fill=(70, 60, 50), width=2)
+    d.polygon([(px, py - int(h * 0.30)), (px + int(w * 0.10), py - int(h * 0.26)), (px, py - int(h * 0.20))], fill=(200, 40, 40))
+
+
+def scene_12(d, w, h):
+    vgrad(d, 0, 0, w, h, (45, 32, 90), (18, 18, 48))
     for i in range(6):
-        lx = x0 + 24 + i * 52
-        d.ellipse([lx, y0 + 12, lx + 12, y0 + 24], fill=(252, 238, 180))
-        d.line([(lx + 6, y0 + 24), (lx + 6, y0 + 44)], fill=(160, 160, 170), width=2)
-    ty = y1 - 34
-    d.polygon([(x0, ty), (x1, ty - 8), (x1, y1), (x0, y1)], fill=(44, 46, 56))
-    for i in range(8):
-        rx = x0 + 8 + i * 40
-        d.rectangle([rx, ty + 8, rx + 20, ty + 13], fill=(240, 240, 240) if i % 2 else RED)
-    cx, cy = x0 + 70, ty - 26
-    d.polygon([(cx, cy + 16), (cx + 66, cy + 10), (cx + 150, cy + 14), (cx + 168, cy + 20), (cx + 40, cy + 22)], fill=(196, 40, 48))
-    d.polygon([(cx + 56, cy + 10), (cx + 76, cy - 6), (cx + 104, cy + 10)], fill=(30, 30, 36))
-    d.ellipse([cx + 78, cy - 10, cx + 94, cy + 4], fill=(250, 220, 60))
-    d.polygon([(cx + 140, cy + 14), (cx + 156, cy - 8), (cx + 168, cy + 14)], fill=(196, 40, 48))
-    d.ellipse([cx + 18, cy + 14, cx + 44, cy + 40], fill=(16, 16, 20))
-    d.ellipse([cx + 118, cy + 14, cx + 144, cy + 40], fill=(16, 16, 20))
-    d.ellipse([cx + 26, cy + 22, cx + 36, cy + 32], fill=(200, 200, 205))
-    d.ellipse([cx + 126, cy + 22, cx + 136, cy + 32], fill=(200, 200, 205))
-    d.text((x1 - 16, y0 + 40), "POLE 1:23.956", font=F(MONO_B, 15), fill=(252, 238, 180), anchor="ra")
-    speckle(img, box, 220, 44, [(255, 240, 190), (150, 150, 190)], 2)
+        lx = int(w * (0.12 + 0.15 * i)); ly = int(h * 0.16)
+        d.ellipse([lx - 4, ly - 4, lx + 4, ly + 4], fill=(255, 245, 200))
+        d.ellipse([lx - 7, ly - 7, lx + 7, ly + 7], outline=(120, 110, 160))
+        d.line([lx, ly + 5, lx, ly + int(h * 0.12)], fill=(140, 130, 180))
+    d.polygon([(0, h), (int(w * 0.22), int(h * 0.55)), (int(w * 0.55), int(h * 0.55)), (int(w * 0.85), h)], fill=(55, 52, 62))
+    d.line([int(w * 0.10), h, int(w * 0.32), int(h * 0.58)], fill=(220, 220, 230), width=2)
+    d.line([int(w * 0.72), h, int(w * 0.52), int(h * 0.58)], fill=(220, 220, 230), width=2)
+    cx, cy = int(w * 0.5), int(h * 0.66)
+    d.rounded_rectangle([cx - int(w * 0.26), cy - int(h * 0.05), cx + int(w * 0.26), cy + int(h * 0.05)], radius=max(2, int(h * 0.02)), fill=(200, 35, 40))
+    d.rectangle([cx - int(w * 0.06), cy - int(h * 0.11), cx + int(w * 0.06), cy + int(h * 0.02)], fill=(170, 25, 30))
+    d.rectangle([cx - int(w * 0.05), cy - int(h * 0.10), cx + int(w * 0.03), cy - int(h * 0.05)], fill=(40, 40, 55))
+    d.polygon([(cx + int(w * 0.20), cy - int(h * 0.05)), (cx + int(w * 0.28), cy - int(h * 0.09)), (cx + int(w * 0.28), cy - int(h * 0.04)), (cx + int(w * 0.20), cy - int(h * 0.02))], fill=(220, 50, 50))
+    for wx in (-0.16, 0.16):
+        d.ellipse([cx + int(w * wx) - int(w * 0.05), cy + int(h * 0.02), cx + int(w * wx) + int(w * 0.05), cy + int(h * 0.12)], fill=(20, 20, 24))
+    for i in range(4):
+        d.rectangle([int(w * (0.18 + 0.04 * i)), int(h * 0.80), int(w * (0.20 + 0.04 * i)), int(h * 0.84)], fill=(245, 245, 245))
+        d.rectangle([int(w * (0.18 + 0.04 * i)), int(h * 0.84), int(w * (0.20 + 0.04 * i)), int(h * 0.88)], fill=(20, 20, 24))
+    f = font(SANS_B, max(6, int(h * 0.10)))
+    d.text((w // 2, int(h * 0.28)), "WINNER: VERSTAPPEN", font=f, fill=(255, 215, 60), anchor="mm")
+    f2 = font(SANS_B, max(5, int(h * 0.065)))
+    d.text((w // 2, int(h * 0.38)), "YAS MARINA", font=f2, fill=(220, 220, 240), anchor="mm")
 
 
-def scene_barca(img, box):
-    x0, y0, x1, y1 = box
-    vgrad(img, box, (40, 90, 60), (28, 70, 46))
-    d = ImageDraw.Draw(img)
-    for i in range(6):
-        sx = x0 + i * 56
-        d.rectangle([sx, y0, sx + 28, y1], fill=(46, 102, 68))
-    d.ellipse([(x0 + x1) // 2 - 44, (y0 + y1) // 2 - 30, (x0 + x1) // 2 + 44, (y0 + y1) // 2 + 30], outline=(245, 245, 240), width=3)
-    d.line([((x0 + x1) // 2, y0 + 6), ((x0 + x1) // 2, y1 - 6)], fill=(245, 245, 240), width=3)
-    bx, by = x0 + 120, y1 - 44
-    d.ellipse([bx, by, bx + 26, by + 26], fill=(250, 250, 250))
-    for (px, py) in [(bx + 6, by + 6), (bx + 16, by + 12), (bx + 8, by + 16)]:
-        d.ellipse([px, py, px + 6, py + 6], fill=(30, 30, 34))
-    px, py = x0 + 66, y1 - 78
-    d.ellipse([px, py, px + 13, py + 13], fill=(216, 178, 140))
-    d.rectangle([px - 3, py + 13, px + 16, py + 34], fill=(150, 30, 60))
-    d.rectangle([px + 3, py + 13, px + 8, py + 34], fill=(30, 50, 130))
-    d.line([(px + 8, py + 34), (px + 26, py + 52)], fill=(216, 178, 140), width=5)
-    d.rectangle([x1 - 96, y0 + 12, x1 - 12, y0 + 40], fill=(255, 255, 255))
-    d.text((x1 - 54, y0 + 26), "4-1", font=F(SANS_B, 19), fill=NAVY, anchor="mm")
-    speckle(img, box, 200, 45, [(220, 245, 225), (90, 160, 110)], 2)
-
+def scene_13(d, w, h):
+    d.rectangle([0, 0, w, h], fill=(45, 140, 60))
+    stripe_w = max(4, w // 8)
+    for i in range(0, w, stripe_w * 2):
+        d.rectangle([i, 0, min(w, i + stripe_w), h], fill=(55, 160, 75))
+    for y in range(0, h, max(6, h // 6)):
+        d.line([0, y, w, y], fill=(210, 235, 210))
+    d.line([w // 2, 0, w // 2, h], fill=(220, 240, 220), width=2)
+    d.ellipse([w // 2 - int(w * 0.10), h // 2 - int(h * 0.10), w // 2 + int(w * 0.10), h // 2 + int(h * 0.10)], outline=(235, 245, 235), width=2)
+    bx, by = int(w * 0.30), int(h * 0.62)
+    br = max(3, int(h * 0.08))
+    d.ellipse([bx - br, by - br, bx + br, by + br], fill=(250, 250, 250), outline=(30, 30, 30))
+    for ang in range(0, 360, 72):
+        import math
+        px = bx + int(br * 0.55 * math.cos(math.radians(ang)))
+        py = by + int(br * 0.55 * math.sin(math.radians(ang)))
+        d.ellipse([px - 2, py - 2, px + 2, py + 2], fill=(25, 25, 25))
+    for i, fx in enumerate([0.58, 0.72]):
+        px = int(w * fx); py = int(h * (0.55 + 0.08 * i))
+        d.ellipse([px - int(w * 0.03), py - int(h * 0.16), px + int(w * 0.03), py - int(h * 0.09)], fill=(200, 160, 130))
+        d.rectangle([px - int(w * 0.035), py - int(h * 0.09), px + int(w * 0.035), py + int(h * 0.06)], fill=(120, 30, 45))
+        d.rectangle([px - int(w * 0.035), py - int(h * 0.02), px + int(w * 0.035), py + int(h * 0.10)], fill=(25, 55, 130))
+        d.line([px - int(w * 0.02), py + int(h * 0.10), px - int(w * 0.025), py + int(h * 0.20)], fill=(30, 30, 35), width=2)
+        d.line([px + int(w * 0.02), py + int(h * 0.10), px + int(w * 0.025), py + int(h * 0.20)], fill=(30, 30, 35), width=2)
+    d.rectangle([int(w * 0.06), int(h * 0.06), int(w * 0.30), int(h * 0.24)], fill=(20, 20, 25), outline=(220, 220, 220), width=1)
+    f = font(SANS_B, max(8, int(h * 0.14)))
+    d.text((int(w * 0.18), int(h * 0.15)), "4-1", font=f, fill=(255, 255, 255), anchor="mm")
 
 SCENES = [
-    (scene_hormuz, "MIDDLE EAST", "Five tankers burn in the Strait of Hormuz",
-     "Iran's IRGC says five oil tankers caught fire in the strait as the US-Iran war widened.", "Al Jazeera live, 6 Dec"),
-    (scene_f16, "MIDDLE EAST", "F-16 down off Oman; drone boat saves pilot",
-     "The ejected pilot was lifted from the sea by an uncrewed boat; friendly fire is probed.", "CENTCOM / Al Jazeera, 6 Dec"),
-    (scene_gaza, "MIDDLE EAST", "Floods swamp Gaza's tent camps",
-     "Storms flooded 20,000+ tents and hospitals; a five-year-old boy drowned.", "Gaza authorities, 6 Dec"),
-    (scene_mine, "SOUTH ASIA", "Mine attack kills eight",
-     "Baloch militants stormed Reko Diq; eight workers died.", "BBC, 6 Dec 03:21 UTC"),
-    (scene_tunnel, "EAST ASIA", "Tunnel fire kills 26",
-     "A truck fire filled Fujian's Jikeng tunnel with smoke; 26 died.", "BBC, 6 Dec"),
-    (scene_squad, "NORTH AMERICA", "First execution since 1961",
-     "A firing squad executed Nidal Hasan, Fort Hood's 2009 killer.", "BBC, 6 Dec 02:39 UTC"),
-    (scene_gambia, "WEST AFRICA", "Gambia counts marble votes",
-     "Results due Sunday; Barrow seeks a third term vs Darboe.", "IEC / Reuters, 6 Dec"),
-    (scene_henna, "SOUTH ASIA", "Henna joins UNESCO list",
-     "India joined the henna inscription; its total reaches 17.", "UNESCO, 6 Dec"),
-    (scene_bali, "SOUTHEAST ASIA", "$194bn Bali pitch",
-     "Jakarta showcased a $194-billion pipeline at the New Asia Forum.", "New Asia Forum, 6 Dec"),
-    (scene_azores, "SOUTHERN EUROPE", "Azores floods sweep cars",
-     "Torrential rain devastated the Azores, sweeping cars away.", "Al Jazeera, 6 Dec"),
-    (scene_shark, "OCEANIA", "Surfer dies in shark attack",
-     "A man in his 20s died at Handkerchief Beach, NSW.", "BBC, 6 Dec 03:04 UTC"),
-    (scene_f1, "MIDDLE EAST / SPORT", "Hadjar on pole, finale today",
-     "Hadjar's 1:23.956 leads the Yas Marina finale; Antonelli 2nd.", "F1, 6 Dec 13:00 UTC"),
-    (scene_barca, "EUROPE / SPORT", "Barca 4-1, nine clear",
-     "Raphinha's brace beat Celta Vigo 4-1 as Barca stretched the La Liga lead.", "La Liga, 6 Dec"),
+    {"region": "MIDDLE EAST", "headline": "Iran shows seized US drone boat",
+     "body": "Tehran released Sunday video of the Corsair boat that reached the F-16 pilot; five tankers burned Saturday.",
+     "source": "IRNA / Al Jazeera, 6 Dec", "fn": scene_1},
+    {"region": "MIDDLE EAST", "headline": "F-16 loss: friendly fire probed",
+     "body": "The pilot ejected Friday off Oman and was lifted by an uncrewed boat; the Pentagon probes its own aircraft.",
+     "source": "CENTCOM / press reports, 6 Dec", "fn": scene_2},
+    {"region": "MIDDLE EAST", "headline": "Floods swamp 67 Gaza camps",
+     "body": "22,500 tents flooded and Nasser Hospital's emergency tent swamped; a boy of five drowned Wednesday.",
+     "source": "Gaza authorities / UN, 6 Dec", "fn": scene_3},
+    {"region": "SOUTH ASIA", "headline": "Mine attack kills eight",
+     "body": "Saturday's hostage attack at Reko Diq killed eight, incl. three foreigners; Barrick halted all work Sunday.",
+     "source": "AP / Xinhua, 6 Dec", "fn": scene_4},
+    {"region": "EAST ASIA", "headline": "Tunnel fire kills 26",
+     "body": "A truck tyre fire trapped a bus in Fujian's Jikeng tunnel early Saturday; ten injured are improving.",
+     "source": "Xinhua / CCTV, 6 Dec", "fn": scene_5},
+    {"region": "NORTH AMERICA", "headline": "First execution since 1961",
+     "body": "A firing squad executed Nidal Hasan at Fort Hood on Saturday; witnesses recounted it Sunday.",
+     "source": "AP / CNN, 6 Dec", "fn": scene_6},
+    {"region": "WEST AFRICA", "headline": "Barrow leads marble count",
+     "body": "39.8% to Darboe's 34.3% with 72.5% counted; the IEC declaration is due tonight.",
+     "source": "IEC / Alkamba Times, 6 Dec", "fn": scene_7},
+    {"region": "SOUTH ASIA", "headline": "Henna joins UNESCO list",
+     "body": "India joined the 17-nation henna inscription adopted 3 Dec in Xiamen; its tally reaches 17.",
+     "source": "PIB / UNESCO, 6 Dec", "fn": scene_8},
+    {"region": "SOUTHEAST ASIA", "headline": "$194bn Bali pipeline",
+     "body": "The New Asia Forum closed with a $194bn pipeline and 30+ MoUs; $124bn is energy, incl. 100GW solar.",
+     "source": "New Asia Forum, 6 Dec", "fn": scene_9},
+    {"region": "SOUTHERN EUROPE", "headline": "Azores floods sweep cars",
+     "body": "S\u00e3o Miguel flash floods Saturday: 13 injured, 23 homeless, 102 incidents, \u20ac2m+ damage.",
+     "source": "Al Jazeera / Lusa, 6 Dec", "fn": scene_10},
+    {"region": "OCEANIA", "headline": "Surfer, 22, dies in shark attack",
+     "body": "Phillip Davies was killed Sunday morning at Handkerchief Beach; 30km of beaches closed.",
+     "source": "NSW Police / AP, 6 Dec", "fn": scene_11},
+    {"region": "MIDDLE EAST / SPORT", "headline": "Verstappen steals finale at the death",
+     "body": "He passed Piastri on the penultimate lap; champion Antonelli 3rd, Norris 4th, Hadjar 8th.",
+     "source": "F1, 6 Dec", "fn": scene_12},
+    {"region": "EUROPE / SPORT", "headline": "Raphinha's 100th seals 4-1",
+     "body": "His brace beat Celta Vigo Saturday as Barca went nine clear; Real Madrid chase tonight.",
+     "source": "Reuters, 6 Dec", "fn": scene_13},
 ]
 
 BRIEFS = [
-    ("MIDDLE EAST", "Israel struck Hamas military chief Nafiz Sobaih early Sunday; three were killed. (Xinhua, 6 Dec)"),
-    ("MIDDLE EAST", "Eisenkot's 6 Dec deadline to form a government arrived; Yashar matched Likud at 27 seats. (Al Jazeera)"),
-    ("MIDDLE EAST", "Iran signalled openness to US talks on its conditions, warning the war could spiral. (6 Dec)"),
-    ("MIDDLE EAST", "A missile attack near a Saudi port raised fresh Red Sea shipping fears. (6 Dec)"),
-    ("SOUTH ASIA", "India's women-quota Bill cleared Parliament; 14 states must now ratify it. (6 Dec)"),
-    ("SOUTH ASIA", "India's central bank raised its repo rate 50bp to 6% amid inflation pressure. (6 Dec)"),
-    ("SOUTHEAST ASIA", "BMKG kept Aceh, West Java, North Sulawesi and Central Papua on heavy-rain Siaga alert. (BMKG)"),
-    ("EASTERN EUROPE", "Fresh Russian attacks hit homes and infrastructure across Ukraine. (6 Dec)"),
-    ("WESTERN EUROPE", "France will halve Russian tourist visas in 2027 and vet diplomats' travel. (Al Jazeera)"),
-    ("NORTH AMERICA", "US payrolls fell 6,000 in November vs +90,000 forecast; jobless rate 4.0%. (6 Dec)"),
-    ("NORTH AMERICA", "Washington launched an audit of H-1B and PERM programmes to weed out fraud. (The Hindu)"),
-    ("NORTH AMERICA", "Trump picked Mike Waltz as press secretary from 1 January 2027. (6 Dec)"),
-    ("NORTH AMERICA", "Ex-Trump adviser John Bolton was jailed six months over classified material. (BBC)"),
-    ("LATIN AMERICA", "Cuba condemned a leaflet-dropping plane as violating its airspace. (BBC, 6 Dec)"),
-    ("CENTRAL AFRICA", "Fears grew of a rebel takeover in DR Congo as fighting neared Uvira. (Al Jazeera)"),
-    ("SPORT", "Ghana's women beat Papua New Guinea 7-0; Zakaria scored five. (6 Dec)"),
-    ("SPORT", "Wellington Phoenix beat Adelaide 2-1 to top the men's A-League. (6 Dec)"),
-    ("SOUTH ASIA", "PM Modi attended the 61st DGP/IGP police conference at IISER Tirupati. (6 Dec)"),
-    ("SPACE", "NASA's Europa Clipper swung past Earth on its way to Jupiter's icy moon. (6 Dec)"),
+    (14, "MIDDLE EAST", "Israel killed Hamas military chief Nafiz Sobaih in a pre-dawn Gaza City strike; six dead incl. two children. (Reuters/AP, 6 Dec)"),
+    (15, "MIDDLE EAST", "Eisenkot's midnight deadline: Yashar gains six lawmakers to draw level with Likud 27-27; his bloc holds 47 of 61 needed. (Reuters, 6 Dec)"),
+    (16, "MIDDLE EAST", "Araghchi at Doha: Tehran ready for a deal, trust is the obstacle; Trump: 'we don't need an agreement'. (6 Dec)"),
+    (17, "MIDDLE EAST", "A Houthi missile struck Farasan port pier; Red Sea shipping fears rose again. (6 Dec)"),
+    (18, "SOUTH ASIA", "Women's 33% quota + 850-seat expansion: 14 of 28 states must ratify; Bihar votes 7 Dec. (PTI, 6 Dec)"),
+    (19, "SOUTH ASIA", "India's central bank raised its repo rate 50bp to 6% against inflation pressure. (6 Dec)"),
+    (20, "SOUTHEAST ASIA", "BNPB Sunday: Aceh floods recede after 39 weather-modification sorties; BMKG warns of Sulawesi storms. (BNPB/BMKG, 6 Dec)"),
+    (21, "EASTERN EUROPE", "Russia fired 123 drones + 25 missiles; blackouts hit Dnipropetrovsk and Kharkiv; Kyiv seeks Patriots. (Zelensky, 6 Dec)"),
+    (22, "WESTERN EUROPE", "France will halve Russian tourist visas by 2027; Russian diplomats need Schengen approval. (Barrot, Narva, 6 Dec)"),
+    (23, "NORTH AMERICA", "US payrolls fell 6,000 in November vs +90,000 forecast; jobless rate 4.0%; a Fed hike is still seen. (BLS/Reuters)"),
+    (24, "NORTH AMERICA", "Trump named UN envoy Mike Waltz White House press secretary from 1 January. (Reuters, 6 Dec)"),
+    (25, "NORTH AMERICA", "Ex-adviser John Bolton was jailed six months over classified notes; $2.25m forfeited. (BBC, 6 Dec)"),
+    (26, "LATIN AMERICA", "A Canadian pilot dropped 'independence' leaflets and mash potato over Havana Friday; Cuba: 'cannot go unpunished'. (Reuters)"),
+    (27, "SPORT", "Alex Dunne is Ireland's first F2 champion; Ugochukwu won the Yas Marina finale after Dunne's 5s penalty. (F2, 6 Dec)"),
+    (28, "SPORT", "Ghana's women beat Papua New Guinea 7-0 Saturday; Zakaria scored five in Rabat. (6 Dec)"),
+    (29, "SPORT", "Wellington Phoenix beat Adelaide 2-1 Sunday to top the men's A-League. (6 Dec)"),
+    (30, "NORTH AMERICA", "House Democrats reach 258 seats, their largest majority since 1992, as Hubbard beats Foxx. (6 Dec)"),
 ]
 
 NUMBERS = [
-    ("5", "tankers on fire\nin Hormuz"),
+    ("39.8%", "Barrow share\n72.5% counted"),
     ("26", "dead in Fujian\ntunnel fire"),
     ("8", "killed at Reko\nDiq mine"),
-    ("20,000+", "Gaza tents\nflooded"),
+    ("22,500", "Gaza tents\nflooded"),
     ("-6,000", "US jobs in\nNovember"),
     ("$194bn", "Indonesia Bali\npipeline"),
     ("65 yrs", "since last US\nmilitary execution"),
-    ("1:23.956", "Hadjar pole,\nYas Marina"),
+    ("27-27", "Yashar draws\nlevel with Likud"),
 ]
 
 TIMELINE = [
-    ("02:39", "Fort Hood witness"),
-    ("03:04", "NSW shark death"),
-    ("03:21", "Reko Diq toll"),
-    ("05:26", "Licence-fee row"),
-    ("13:00", "Abu Dhabi GP"),
-    ("PM", "Gambia results due"),
-    ("PM", "Eisenkot deadline"),
+    ("pre-dawn", "Sobaih strike"),
+    ("03:00", "Gambia count 19%"),
+    ("10:00", "Gambia 64% in"),
+    ("13:00", "Abu Dhabi GP start"),
+    ("14:03", "Gambia 72.5% in"),
+    ("14:31", "Verstappen wins GP"),
+    ("22:00", "Eisenkot deadline"),
 ]
 
-# coarse world map: (lon, lat) polygons, very simplified
 CONTINENTS = [
-    [(-168, 66), (-140, 70), (-125, 72), (-110, 68), (-95, 69), (-85, 66), (-80, 62), (-78, 58), (-65, 50), (-60, 46), (-70, 42), (-74, 39), (-76, 35), (-80, 32), (-81, 26), (-84, 30), (-89, 30), (-94, 29), (-97, 26), (-97, 22), (-94, 18), (-90, 21), (-87, 21), (-88, 16), (-83, 9), (-79, 9), (-77, 7), (-83, 15), (-90, 14), (-97, 16), (-105, 20), (-110, 24), (-114, 29), (-117, 33), (-122, 37), (-124, 46), (-130, 54), (-140, 60), (-152, 58), (-162, 60), (-168, 66)],
-    [(-77, 7), (-72, 12), (-64, 10), (-52, 5), (-44, -3), (-35, -8), (-39, -13), (-40, -21), (-48, -26), (-52, -33), (-58, -39), (-62, -41), (-65, -45), (-67, -50), (-68, -54), (-71, -54), (-74, -50), (-73, -44), (-72, -38), (-70, -30), (-70, -20), (-75, -15), (-79, -8), (-81, -4), (-80, 1), (-77, 4), (-77, 7)],
-    [(-17, 15), (-16, 21), (-13, 27), (-9, 31), (-6, 35), (10, 37), (11, 34), (20, 32), (30, 31), (32, 31), (35, 28), (38, 22), (40, 15), (43, 12), (48, 11), (51, 12), (51, 10), (46, 5), (41, -2), (40, -10), (40, -18), (36, -22), (33, -26), (28, -33), (20, -35), (17, -32), (15, -27), (13, -18), (13, -10), (9, -1), (9, 4), (3, 6), (-7, 4), (-13, 8), (-17, 15)],
-    [(-9, 43), (-2, 44), (0, 46), (-5, 48), (-1, 50), (2, 51), (5, 53), (8, 54), (8, 57), (10, 59), (5, 60), (5, 62), (11, 65), (18, 69), (25, 71), (31, 70), (40, 66), (45, 68), (55, 69), (68, 70), (75, 72), (85, 73), (95, 76), (105, 77), (115, 73), (125, 72), (135, 72), (145, 72), (155, 70), (165, 69), (175, 66), (178, 65), (170, 60), (160, 55), (156, 51), (150, 59), (142, 54), (141, 50), (140, 44), (138, 40), (135, 35), (129, 33), (126, 38), (122, 38), (120, 32), (118, 25), (110, 20), (108, 15), (106, 9), (103, 2), (100, 6), (98, 10), (95, 16), (92, 20), (89, 22), (86, 20), (80, 13), (77, 8), (73, 18), (68, 23), (61, 25), (56, 26), (51, 28), (48, 30), (43, 12), (45, 12), (52, 15), (55, 17), (59, 22), (55, 24), (50, 26), (48, 29), (44, 29), (42, 32), (36, 36), (30, 36), (27, 37), (23, 36), (19, 40), (15, 38), (16, 40), (12, 44), (8, 44), (3, 43), (0, 39), (-2, 37), (-6, 36), (-9, 37), (-9, 43)],
-    [(113, -22), (114, -28), (115, -34), (118, -35), (124, -33), (129, -32), (132, -32), (135, -35), (138, -36), (140, -38), (145, -38), (150, -37), (153, -30), (153, -26), (150, -22), (146, -19), (143, -15), (142, -11), (141, -13), (140, -18), (136, -15), (135, -12), (132, -11), (130, -13), (126, -14), (122, -17), (118, -20), (113, -22)],
+    [(-168, 65), (-140, 70), (-100, 72), (-60, 60), (-55, 47), (-70, 25), (-97, 18), (-115, 30), (-125, 48), (-150, 60)],
+    [(-80, 10), (-60, 10), (-35, -5), (-40, -25), (-55, -55), (-72, -52), (-75, -20), (-82, 0)],
+    [(-17, 15), (-10, 35), (10, 37), (35, 32), (43, 12), (51, 12), (40, -10), (35, -30), (20, -35), (10, -25), (-5, 5), (-17, 15)],
+    [(-10, 36), (0, 50), (10, 58), (30, 70), (90, 72), (140, 60), (160, 60), (145, 45), (140, 35), (120, 22), (105, 10), (95, 20), (80, 8), (72, 20), (60, 25), (45, 37), (28, 36), (10, 44), (-10, 36)],
+    [(113, -22), (130, -12), (145, -15), (153, -28), (145, -38), (125, -33), (113, -22)],
 ]
 
-PINS = [  # story number, lon, lat
+PINS = [
     (1, 56, 26), (2, 58, 22), (3, 34, 31), (4, 67, 29), (5, 114, 28),
     (6, -99, 35), (7, -15, 14), (8, 78, 21), (9, 115, -8), (10, -28, 38),
     (11, 152, -33), (12, 54, 24), (13, 2, 41),
 ]
 
 
-def draw_map(img, box):
-    x0, y0, x1, y1 = box
-    d = ImageDraw.Draw(img)
-    d.rectangle(box, fill=(222, 232, 238), outline=(150, 160, 170), width=1)
+def make_scene_img(fn, w, h, seed):
+    img, dd = new_scene(w, h, PAPER)
+    fn(dd, w, h)
+    add_grain(img, seed, 17)
+    return img
+
+
+def badge_num(d, x, y, num, size=24, fsz=14):
+    d.rectangle([x, y, x + size, y + size], fill=RED)
+    d.text((x + size / 2, y + size / 2 + 1), str(num), font=font(SANS_B, fsz), fill=WHITE, anchor="mm")
+
+
+def region_pill(d, x, y, text, fnt, h=12):
+    tw = fnt.getlength(text)
+    pw = int(tw) + 12
+    d.rectangle([x, y, x + pw, y + h], fill=NAVY)
+    d.text((x + pw / 2, y + h / 2 + 1), text, font=fnt, fill=WHITE, anchor="mm")
+    return pw
+
+
+def draw_grid_card(canvas, d, sc, x, y, idx):
+    w, h = 192, 148
+    d.rectangle([x, y, x + w - 1, y + h - 1], fill=WHITE, outline=CARD_OUTLINE)
+    iw, ih = w - 6, int(h * 0.40) - 3
+    canvas.paste(make_scene_img(sc["fn"], iw, ih, idx * 977 + 13), (x + 3, y + 3))
+    badge_num(d, x + 3, y + 3, idx, 24, 14)
+    region_pill(d, x + 8, y + 62, sc["region"], font(SANS_B, 8), 12)
+    hf = font(SERIF_B, 14)
+    hl = wrap_limit(sc["headline"], hf, w - 16, 2)
+    draw_lines(d, x + 8, y + 76, hl, hf, INK, 14)
+    bf, bl = fit_lines(sc["body"], w - 16, 3, [10, 9, 8])
+    bsz = bf.size
+    blh = bsz * 1.05
+    by = y + 76 + len(hl) * 14 + 1
+    draw_lines(d, x + 8, by, bl, bf, GREY, blh)
+    d.text((x + 8, y + h - 4), sc["source"].upper(), font=font(MONO_B, 8), fill=RED, anchor="ls")
+
+
+def draw_hero_card(canvas, d, sc, x, y, idx):
+    w, h = 326, 150
+    d.rectangle([x, y, x + w - 1, y + h - 1], fill=WHITE, outline=CARD_OUTLINE)
+    iw, ih = w - 6, 68
+    canvas.paste(make_scene_img(sc["fn"], iw, ih, idx * 977 + 13), (x + 3, y + 3))
+    badge_num(d, x + 3, y + 3, idx, 24, 14)
+    region_pill(d, x + 10, y + 76, sc["region"], font(SANS_B, 9), 13)
+    hf = font(SERIF_B, 16)
+    hl = wrap_limit(sc["headline"], hf, w - 20, 2)
+    draw_lines(d, x + 10, y + 92, hl, hf, INK, 19)
+    by = y + 92 + len(hl) * 19 + 1
+    avail = (y + h - 16) - by
+    maxb = max(0, min(2, int(avail / 10)))
+    if maxb > 0:
+        bf, bl = fit_lines(sc["body"], w - 20, maxb, [9, 8])
+        draw_lines(d, x + 10, by, bl, bf, GREY, bf.size * 1.08)
+    d.text((x + 10, y + h - 4), sc["source"].upper(), font=font(MONO_B, 8), fill=RED, anchor="ls")
+
+
+def draw_brief(d, num, region, text, x, y, colw=326):
+    d.rectangle([x, y, x + 20, y + 13], fill=RED)
+    d.text((x + 10, y + 7), str(num), font=font(SANS_B, 9), fill=WHITE, anchor="mm")
+    d.text((x + 25, y + 6.5), region, font=font(SANS_B, 8), fill=NAVY, anchor="lm")
+    bf, bl = fit_lines(text, colw - 4, 2, [10, 9, 8])
+    draw_lines(d, x, y + 15, bl, bf, INK, bf.size * 1.06)
+
+
+def draw_numbers(canvas, d):
+    d.rectangle([14, 855, 1010, 901], fill=WHITE, outline=CARD_OUTLINE)
+    d.text((18, 857), "SUNDAY IN NUMBERS", font=font(SANS_B, 10), fill=RED, anchor="la")
+    x0, cw = 16, 124
+    for i in range(8):
+        cx = x0 + i * cw + cw // 2
+        if i > 0:
+            sx = x0 + i * cw
+            d.line([sx, 868, sx, 900], fill=(210, 205, 192))
+        val, lab = NUMBERS[i]
+        d.text((cx, 868), val, font=font(SERIF_B, 14), fill=NAVY, anchor="ma")
+        for k, line in enumerate(lab.split("\n")):
+            d.text((cx, 884 + k * 8), line, font=font(SANS, 7), fill=GREY, anchor="ma")
+
+
+def draw_map(canvas, d):
+    x0, y0, x1, y1 = 14, 907, 690, 990
+    layer, md = new_scene(676, 83, (234, 230, 218))
+    mx0, my0, mx1, my1 = 6, 12, 670, 79
+    mw, mh = mx1 - mx0, my1 - my0
 
     def proj(lon, lat):
-        x = x0 + (lon + 180) / 360.0 * (x1 - x0)
-        y = y0 + (75 - lat) / 135.0 * (y1 - y0)
-        return (x, y)
+        return (mx0 + (lon + 180) / 360 * mw, my0 + (75 - lat) / 135 * mh)
 
     for poly in CONTINENTS:
-        d.polygon([proj(lon, lat) for lon, lat in poly], fill=(238, 232, 214), outline=(150, 140, 110))
-    for (n, lon, lat) in PINS:
+        pts = [proj(lon, lat) for lon, lat in poly]
+        md.polygon(pts, fill=(208, 202, 186), outline=(150, 145, 130))
+    add_grain(layer, 555, 12)
+    canvas.paste(layer, (x0, y0))
+    d.rectangle([x0, y0, x1, y1], outline=CARD_OUTLINE)
+    d.text((x0 + 8, y0 + 4), "WHERE IT HAPPENED \u2014 SCENES 1-13", font=font(SANS_B, 10), fill=NAVY, anchor="la")
+    for num, lon, lat in PINS:
         px, py = proj(lon, lat)
-        d.ellipse([px - 7, py - 7, px + 7, py + 7], fill=RED, outline=(255, 255, 255), width=1)
-        d.text((px, py), str(n), font=F(SANS_B, 8), fill=(255, 255, 255), anchor="mm")
+        px += x0
+        py += y0
+        r = 5
+        d.ellipse([px - r, py - r, px + r, py + r], fill=RED, outline=WHITE)
+        d.text((px, py + 0.5), str(num), font=font(SANS_B, 6), fill=WHITE, anchor="mm")
 
 
-def grain(img, seed, amp=10):
-    """Seeded fine print grain: deterministic, adds texture and bytes."""
-    rng = random.Random(seed)
-    px = img.load()
-    for y in range(img.height):
-        for x in range(img.width):
-            n = rng.randint(-amp, amp)
-            r, g, b = px[x, y][:3]
-            px[x, y] = (max(0, min(255, r + n)), max(0, min(255, g + n)), max(0, min(255, b + n)))
+def draw_timeline(canvas, d):
+    x0, y0, x1, y1 = 698, 907, 1010, 990
+    d.rectangle([x0, y0, x1, y1], fill=WHITE, outline=CARD_OUTLINE)
+    d.text((x0 + 8, y0 + 3), "SUNDAY IN UTC", font=font(SANS_B, 9), fill=RED, anchor="la")
+    ty = y0 + 17
+    for i, (tm, label) in enumerate(TIMELINE):
+        y = ty + i * 10.3
+        d.text((x0 + 8, y), tm, font=font(MONO_B, 9), fill=NAVY, anchor="lm")
+        d.text((x0 + 62, y), label, font=font(SANS, 9), fill=INK, anchor="lm")
 
 
-def card(img, box, num, scene, region, headline, body, source, hero=False):
-    x0, y0, x1, y1 = box
-    d = ImageDraw.Draw(img)
-    d.rectangle(box, fill=(255, 255, 255), outline=(180, 174, 158), width=1)
-    ih = (y1 - y0) * 46 // 100
-    # render the scene on its own layer so nothing spills into the text
-    layer = Image.new("RGB", (x1 - x0 - 6, ih - 3), (240, 240, 240))
-    scene(layer, (0, 0, layer.width, layer.height))
-    grain(layer, num * 977 + 13, amp=19)
-    img.paste(layer, (x0 + 3, y0 + 3))
-    d = ImageDraw.Draw(img)
-    d.rectangle([x0 + 3, y0 + 3, x0 + 27, y0 + 27], fill=RED)
-    d.text((x0 + 15, y0 + 15), str(num), font=F(SANS_B, 14), fill=(255, 255, 255), anchor="mm")
-    d.rectangle([x0 + 31, y0 + 5, x0 + 31 + int(d.textlength(region, font=F(SANS_B, 9))) + 10, y0 + 21], fill=NAVY)
-    d.text((x0 + 36, y0 + 13), region, font=F(SANS_B, 9), fill=(255, 255, 255), anchor="lm")
-    ty = y0 + ih + 3
-    hf = F(SERIF_B, 16 if hero else 13)
-    hlines = wrap(d, headline, hf, x1 - x0 - 14)[:2]
-    for line in hlines:
-        d.text((x0 + 7, ty), line, font=hf, fill=INK)
-        ty += 18 if hero else 15
-    bf = F(SANS, 11)
-    for line in wrap(d, body, bf, x1 - x0 - 14)[:3]:
-        d.text((x0 + 7, ty), line, font=bf, fill=(52, 52, 58))
-        ty += 13
-    d.text((x0 + 7, min(ty + 1, y1 - 12)), source.upper(), font=F(MONO_B, 8), fill=RED)
+def compose():
+    canvas = Image.new("RGB", (W, H), PAPER)
+    d = ImageDraw.Draw(canvas)
+    speckle(d, 2600, 7)
 
+    d.text((W // 2, 8), "THE WORLD IN ONE DAY", font=font(SERIF_B, 44), fill=INK, anchor="mt")
+    d.text((W // 2, 56), "Sunday 6 December 2026  \u00b7  30 audited stories  \u00b7  12 regions  \u00b7  13 drawn scenes",
+           font=font(SANS_B, 16), fill=NAVY, anchor="mt")
+    d.rectangle([14, 82, 1010, 84], fill=INK)
+    d.line([14, 87, 1010, 87], fill=INK)
 
-def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 0, W, H], fill=PAPER)
-    speckle(img, (0, 0, W, H), 2600, 7, [(246, 242, 230), (242, 238, 224), (238, 233, 216)], 1)
-    d = ImageDraw.Draw(img)
+    d.rectangle([0, 92, 1024, 114], fill=RED)
+    ticker = ("BREAKING  \u00b7  HAMAS CHIEF KILLED AT DAWN  \u00b7  IRAN SHOWS SEIZED DRONE BOAT  "
+              "\u00b7  GAMBIA COUNT 39.8-34.3  \u00b7  EISENKOT DEADLINE TONIGHT")
+    d.text((W // 2, 103), ticker, font=font(SANS_B, 12), fill=WHITE, anchor="mm")
 
-    # masthead
-    d.text((W // 2, 8), "THE WORLD IN ONE DAY", font=F(SERIF_B, 44), fill=INK, anchor="ma")
-    d.text((W // 2, 56), "Sunday 6 December 2026  ·  32 audited stories  ·  12 regions  ·  13 drawn scenes", font=F(SANS_B, 16), fill=NAVY, anchor="ma")
-    d.line([(14, 82), (W - 14, 82)], fill=INK, width=3)
-    d.line([(14, 87), (W - 14, 87)], fill=INK, width=1)
-    d.rectangle([14, 92, W - 14, 114], fill=RED)
-    d.text((W // 2, 103), "BREAKING  ·  FIVE TANKERS BURN IN HORMUZ  ·  EISENKOT DEADLINE TODAY  ·  GAMBIA COUNTS MARBLE VOTES  ·  ABU DHABI FINALE", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="mm")
-
-    # hero row: 3 heroes
-    hy0, hy1 = 120, 264
-    hw = (W - 28 - 16) // 3
     for i in range(3):
-        x0 = 14 + i * (hw + 8)
-        s = SCENES[i]
-        card(img, (x0, hy0, x0 + hw, hy1), i + 1, s[0], s[1], s[2], s[3], s[4], hero=True)
+        draw_hero_card(canvas, d, SCENES[i], 14 + i * 334, 120, i + 1)
 
-    # scene cards: 10 cards, 5 cols x 2 rows
-    cy0 = 270
-    cw = (W - 28 - 32) // 5
-    ch = 140
     for j in range(10):
-        i = j + 3
+        sc = SCENES[3 + j]
         col, row = j % 5, j // 5
-        x0 = 14 + col * (cw + 8)
-        y0 = cy0 + row * (ch + 6)
-        s = SCENES[i]
-        card(img, (x0, y0, x0 + cw, y0 + ch), i + 1, s[0], s[1], s[2], s[3], s[4])
+        draw_grid_card(canvas, d, sc, 14 + col * 200, 276 + row * 154, 4 + j)
 
-    # briefs header
-    by0 = cy0 + 2 * ch + 14
-    d.rectangle([14, by0, W - 14, by0 + 20], fill=NAVY)
-    d.text((20, by0 + 10), "MORE OF SUNDAY — STORIES 14-32, EACH DATED 6 DECEMBER 2026", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="lm")
-    d.text((W - 20, by0 + 10), "SOURCES NAMED", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="rm")
+    d.rectangle([14, 586, 1010, 606], fill=NAVY)
+    d.text((22, 596), "MORE OF SUNDAY \u2014 STORIES 14-30, DATED BY DAY, SOURCED",
+           font=font(SANS_B, 12), fill=WHITE, anchor="lm")
+    d.text((1004, 596), "SOURCES NAMED", font=font(SANS_B, 12), fill=WHITE, anchor="rm")
 
-    # briefs in 3 columns, two lines each
-    bcols = 3
-    bw = (W - 28 - 16) // bcols
-    per = (len(BRIEFS) + bcols - 1) // bcols
-    bf = F(SANS, 10)
-    rf = F(SANS_B, 8.5)
-    for c in range(bcols):
-        x0 = 14 + c * (bw + 8)
-        ty = by0 + 25
-        for k in range(per):
-            idx = c * per + k
-            if idx >= len(BRIEFS):
-                break
-            region, text = BRIEFS[idx]
-            num = 14 + idx
-            d.rectangle([x0, ty, x0 + 20, ty + 13], fill=RED)
-            d.text((x0 + 10, ty + 6), str(num), font=F(SANS_B, 9), fill=(255, 255, 255), anchor="mm")
-            d.text((x0 + 24, ty + 6), region, font=rf, fill=NAVY, anchor="lm")
-            ty += 14
-            for line in wrap(d, text, bf, bw - 6)[:2]:
-                d.text((x0 + 2, ty), line, font=bf, fill=(40, 40, 46))
-                ty += 11
-            ty += 2
+    cols = [BRIEFS[0:6], BRIEFS[6:12], BRIEFS[12:17]]
+    for ci, items in enumerate(cols):
+        cx = 14 + ci * 334
+        for bi, (num, region, text) in enumerate(items):
+            draw_brief(d, num, region, text, cx, 610 + bi * 39)
 
-    # numbers strip
-    ny0 = by0 + 25 + per * 38 + 4
-    d.rectangle([14, ny0, W - 14, ny0 + 46], fill=(255, 255, 255), outline=(180, 174, 158), width=1)
-    d.text((20, ny0 + 5), "SUNDAY IN NUMBERS", font=F(SANS_B, 11), fill=RED)
-    nw = (W - 28) // len(NUMBERS)
-    for i, (val, lab) in enumerate(NUMBERS):
-        cx = 14 + i * nw + nw // 2
-        d.text((cx, ny0 + 19), val, font=F(SERIF_B, 15), fill=NAVY, anchor="ma")
-        for li, line in enumerate(lab.split("\n")):
-            d.text((cx, ny0 + 35 + li * 8), line, font=F(SANS, 7.5), fill=GREY, anchor="ma")
-        if i:
-            d.line([(14 + i * nw, ny0 + 17), (14 + i * nw, ny0 + 43)], fill=(210, 204, 188), width=1)
+    draw_numbers(canvas, d)
+    draw_map(canvas, d)
+    draw_timeline(canvas, d)
 
-    # map + timeline row
-    my0 = ny0 + 52
-    mh = H - my0 - 34
-    draw_map(img, (14, my0, 690, my0 + mh))
-    map_crop = img.crop((14, my0, 690, my0 + mh))
-    grain(map_crop, 555, amp=12)
-    img.paste(map_crop, (14, my0))
-    d = ImageDraw.Draw(img)
-    d.text((20, my0 + 4), "WHERE IT HAPPENED — SCENES 1-13", font=F(SANS_B, 10), fill=NAVY)
-    tx0 = 698
-    d.rectangle([tx0, my0, W - 14, my0 + mh], fill=(255, 255, 255), outline=(180, 174, 158), width=1)
-    d.text((tx0 + 8, my0 + 4), "SUNDAY IN UTC", font=F(SANS_B, 10), fill=RED)
-    ty = my0 + 20
-    for (t, lab) in TIMELINE:
-        d.text((tx0 + 8, ty), t, font=F(MONO_B, 9.5), fill=NAVY)
-        d.text((tx0 + 48, ty), lab, font=F(SANS, 9.5), fill=INK)
-        ty += 11.5
-        if ty > my0 + mh - 10:
-            break
+    d.rectangle([0, 996, 1024, 1016], fill=INK)
+    footer = ("DATE CHECK: Sunday 6 Dec 2026 edition \u2014 stories dated by day as reported; "
+              "Saturday events labelled Saturday. Sources: Reuters, AP, Xinhua, Al Jazeera, IEC, BNPB, F1.")
+    d.text((W // 2, 1006), footer, font=font(SANS, 9), fill=FOOT_FG, anchor="mm")
 
-    # footer date check
-    fy = H - 28
-    d.rectangle([14, fy, W - 14, H - 8], fill=INK)
-    d.text((20, fy + 10), "DATE CHECK: every story above was reported on Sunday 6 Dec 2026 (UTC). Left out: 5 Dec results with no 6 Dec update. Sources: BBC, Al Jazeera, Xinhua, Reuters, BMKG, UNESCO, F1.", font=F(SANS, 9), fill=(240, 238, 230), anchor="lm")
-
-    img.save(OUT, format="PNG", optimize=False)
-    print("wrote", OUT, os.path.getsize(OUT), "bytes")
+    return canvas
 
 
 if __name__ == "__main__":
-    main()
+    compose().save(OUT_PATH, "PNG", optimize=False, compress_level=9)
+    print("wrote", OUT_PATH)
