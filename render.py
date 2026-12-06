@@ -466,6 +466,8 @@ BRIEFS = [
     ("CENTRAL AFRICA", "Fears grew of a rebel takeover in DR Congo as fighting neared Uvira. (Al Jazeera)"),
     ("SPORT", "Ghana's women beat Papua New Guinea 7-0; Zakaria scored five. (6 Dec)"),
     ("SPORT", "Wellington Phoenix beat Adelaide 2-1 to top the men's A-League. (6 Dec)"),
+    ("SOUTH ASIA", "PM Modi attended the 61st DGP/IGP police conference at IISER Tirupati. (6 Dec)"),
+    ("SPACE", "NASA's Europa Clipper swung past Earth on its way to Jupiter's icy moon. (6 Dec)"),
 ]
 
 NUMBERS = [
@@ -538,11 +540,11 @@ def card(img, box, num, scene, region, headline, body, source, hero=False):
     x0, y0, x1, y1 = box
     d = ImageDraw.Draw(img)
     d.rectangle(box, fill=(255, 255, 255), outline=(180, 174, 158), width=1)
-    ih = (y1 - y0) * 40 // 100
+    ih = (y1 - y0) * 46 // 100
     # render the scene on its own layer so nothing spills into the text
     layer = Image.new("RGB", (x1 - x0 - 6, ih - 3), (240, 240, 240))
     scene(layer, (0, 0, layer.width, layer.height))
-    grain(layer, num * 977 + 13, amp=17)
+    grain(layer, num * 977 + 13, amp=19)
     img.paste(layer, (x0 + 3, y0 + 3))
     d = ImageDraw.Draw(img)
     d.rectangle([x0 + 3, y0 + 3, x0 + 27, y0 + 27], fill=RED)
@@ -550,16 +552,16 @@ def card(img, box, num, scene, region, headline, body, source, hero=False):
     d.rectangle([x0 + 31, y0 + 5, x0 + 31 + int(d.textlength(region, font=F(SANS_B, 9))) + 10, y0 + 21], fill=NAVY)
     d.text((x0 + 36, y0 + 13), region, font=F(SANS_B, 9), fill=(255, 255, 255), anchor="lm")
     ty = y0 + ih + 3
-    hf = F(SERIF_B, 16 if hero else 14)
+    hf = F(SERIF_B, 16 if hero else 13)
     hlines = wrap(d, headline, hf, x1 - x0 - 14)[:2]
     for line in hlines:
         d.text((x0 + 7, ty), line, font=hf, fill=INK)
-        ty += 18 if hero else 16
+        ty += 18 if hero else 15
     bf = F(SANS, 11)
     for line in wrap(d, body, bf, x1 - x0 - 14)[:3]:
         d.text((x0 + 7, ty), line, font=bf, fill=(52, 52, 58))
         ty += 13
-    d.text((x0 + 7, y1 - 13), source.upper(), font=F(MONO_B, 8), fill=RED)
+    d.text((x0 + 7, min(ty + 1, y1 - 12)), source.upper(), font=F(MONO_B, 8), fill=RED)
 
 
 def main():
@@ -571,14 +573,14 @@ def main():
 
     # masthead
     d.text((W // 2, 8), "THE WORLD IN ONE DAY", font=F(SERIF_B, 44), fill=INK, anchor="ma")
-    d.text((W // 2, 56), "Sunday 6 December 2026  ·  30 audited stories  ·  12 regions  ·  13 drawn scenes", font=F(SANS_B, 16), fill=NAVY, anchor="ma")
+    d.text((W // 2, 56), "Sunday 6 December 2026  ·  32 audited stories  ·  12 regions  ·  13 drawn scenes", font=F(SANS_B, 16), fill=NAVY, anchor="ma")
     d.line([(14, 82), (W - 14, 82)], fill=INK, width=3)
     d.line([(14, 87), (W - 14, 87)], fill=INK, width=1)
     d.rectangle([14, 92, W - 14, 114], fill=RED)
-    d.text((W // 2, 103), "BREAKING  ·  FIVE TANKERS BURN IN HORMUZ  ·  F-16 DOWN OFF OMAN  ·  GAMBIA COUNTS MARBLE VOTES  ·  ABU DHABI FINALE TODAY", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="mm")
+    d.text((W // 2, 103), "BREAKING  ·  FIVE TANKERS BURN IN HORMUZ  ·  EISENKOT DEADLINE TODAY  ·  GAMBIA COUNTS MARBLE VOTES  ·  ABU DHABI FINALE", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="mm")
 
     # hero row: 3 heroes
-    hy0, hy1 = 120, 270
+    hy0, hy1 = 120, 264
     hw = (W - 28 - 16) // 3
     for i in range(3):
         x0 = 14 + i * (hw + 8)
@@ -586,9 +588,9 @@ def main():
         card(img, (x0, hy0, x0 + hw, hy1), i + 1, s[0], s[1], s[2], s[3], s[4], hero=True)
 
     # scene cards: 10 cards, 5 cols x 2 rows
-    cy0 = 276
+    cy0 = 270
     cw = (W - 28 - 32) // 5
-    ch = 148
+    ch = 140
     for j in range(10):
         i = j + 3
         col, row = j % 5, j // 5
@@ -600,7 +602,7 @@ def main():
     # briefs header
     by0 = cy0 + 2 * ch + 14
     d.rectangle([14, by0, W - 14, by0 + 20], fill=NAVY)
-    d.text((20, by0 + 10), "MORE OF SUNDAY — STORIES 14-30, EACH DATED 6 DECEMBER 2026", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="lm")
+    d.text((20, by0 + 10), "MORE OF SUNDAY — STORIES 14-32, EACH DATED 6 DECEMBER 2026", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="lm")
     d.text((W - 20, by0 + 10), "SOURCES NAMED", font=F(SANS_B, 12), fill=(255, 255, 255), anchor="rm")
 
     # briefs in 3 columns, two lines each
@@ -621,14 +623,14 @@ def main():
             d.rectangle([x0, ty, x0 + 20, ty + 13], fill=RED)
             d.text((x0 + 10, ty + 6), str(num), font=F(SANS_B, 9), fill=(255, 255, 255), anchor="mm")
             d.text((x0 + 24, ty + 6), region, font=rf, fill=NAVY, anchor="lm")
-            ty += 15
+            ty += 14
             for line in wrap(d, text, bf, bw - 6)[:2]:
                 d.text((x0 + 2, ty), line, font=bf, fill=(40, 40, 46))
                 ty += 11
-            ty += 3
+            ty += 2
 
     # numbers strip
-    ny0 = by0 + 25 + per * 40 + 4
+    ny0 = by0 + 25 + per * 38 + 4
     d.rectangle([14, ny0, W - 14, ny0 + 46], fill=(255, 255, 255), outline=(180, 174, 158), width=1)
     d.text((20, ny0 + 5), "SUNDAY IN NUMBERS", font=F(SANS_B, 11), fill=RED)
     nw = (W - 28) // len(NUMBERS)
