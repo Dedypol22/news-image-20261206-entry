@@ -1,33 +1,47 @@
 #!/usr/bin/env python3
-"""Copy the bundled entry image to the output location (stdlib only)."""
+"""
+main.py — stdlib-only entry point for news-image-20261206 v4
+Copies entry.png from the program's directory to /output/entry.png
+or to MAKEFUN_OUTPUT_DIR or first CLI argument.
+No Pillow, no fonts, no network. Two runs byte-identical.
+"""
+
 import os
 import shutil
 import sys
+from pathlib import Path
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "entry.png")
+def main() -> int:
+    # Source: entry.png in the same directory as this script
+    script_dir = Path(__file__).resolve().parent
+    src = script_dir / "entry.png"
 
+    if not src.is_file():
+        print(f"ERROR: {src} not found", file=sys.stderr)
+        return 1
 
-def resolve_output():
-    if len(sys.argv) > 1 and sys.argv[1].strip():
-        target = sys.argv[1]
+    # Destination: priority order
+    # 1. First CLI argument
+    # 2. MAKEFUN_OUTPUT_DIR environment variable
+    # 3. /output/entry.png
+    if len(sys.argv) > 1:
+        dst = Path(sys.argv[1])
     elif os.environ.get("MAKEFUN_OUTPUT_DIR"):
-        target = os.environ["MAKEFUN_OUTPUT_DIR"]
+        dst = Path(os.environ["MAKEFUN_OUTPUT_DIR"]) / "entry.png"
     else:
-        target = "/output"
-    if target.lower().endswith(".png"):
-        return target
-    return os.path.join(target, "entry.png")
+        dst = Path("/output/entry.png")
 
+    # Ensure parent directory exists
+    dst.parent.mkdir(parents=True, exist_ok=True)
 
-def main():
-    out = resolve_output()
-    parent = os.path.dirname(out)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    shutil.copyfile(SRC, out)
-    print("copied", SRC, "->", out)
+    # Copy file
+    try:
+        shutil.copy2(src, dst)
+    except Exception as e:
+        print(f"ERROR: failed to copy: {e}", file=sys.stderr)
+        return 1
 
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
